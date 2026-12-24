@@ -87,7 +87,11 @@ Peak memory is that of the largest process in the pipeline.
 
 ## Installation
 
-From a clone of this repository:
+```
+cargo install json-splat
+```
+
+Or from a clone of this repository:
 
 ```
 cargo install --path . --locked
