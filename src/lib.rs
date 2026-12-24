@@ -545,7 +545,8 @@ struct Splatter<'w, R, W> {
 
 impl<R: Read, W: Write> Splatter<'_, R, W> {
     /// Splat the value that starts here: an array's elements, an object's members;
-    /// a scalar is checked and skipped.
+    /// a scalar is checked and skipped. An item is written only when the `,` or bracket after
+    /// it has been seen: until then, `12` might be a truncated `123`.
     fn here(&mut self) -> Result<()> {
         match self.s.peek()? {
             Some(b'[') => {
@@ -557,8 +558,9 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     self.item.buf.clear();
                     self.s.value(&mut self.item)?;
                     self.item.buf.push(b'\n');
+                    let more = self.s.separator(b']')?;
                     self.w.write_all(&self.item.buf)?;
-                    if !self.s.separator(b']')? {
+                    if !more {
                         return Ok(());
                     }
                 }
@@ -585,8 +587,9 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                         self.item.buf.push(b'}');
                     }
                     self.item.buf.push(b'\n');
+                    let more = self.s.separator(b'}')?;
                     self.w.write_all(&self.item.buf)?;
-                    if !self.s.separator(b'}')? {
+                    if !more {
                         return Ok(());
                     }
                 }
@@ -597,68 +600,88 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
 
     /// Walk the value that starts here, following `active`: pairs of a pointer and how many
     /// of its tokens have been matched so far. Values no pointer leads into are skipped.
-    fn walk(&mut self, active: &[(&Pointer, usize)]) -> Result<()> {
+    /// Like `Scanner::value`, this uses an explicit stack, so that neither deep input nor a
+    /// long pointer can overflow the call stack.
+    fn walk<'p>(&mut self, active: &[(&'p Pointer, usize)]) -> Result<()> {
+        let mut stack: Vec<Frame<'p>> = Vec::new();
+        if let Some(frame) = self.enter(active.to_vec())? {
+            stack.push(frame);
+        }
+        'child: while let Some(frame) = stack.last_mut() {
+            // Here an element or member of `frame` begins.
+            let next: Active<'p> = if frame.close == b']' {
+                let i = frame.index;
+                frame.index += 1;
+                advance(&frame.active, |t| t.matches_index(i))
+            } else {
+                self.s.skip_ws()?;
+                self.s.expect(b'"')?;
+                self.key.buf.clear();
+                self.s.string(&mut self.key)?;
+                let name = decode_string(&self.key.buf);
+                self.s.skip_ws()?;
+                self.s.expect(b':')?;
+                advance(&frame.active, |t| t.bytes == name)
+            };
+            if next.is_empty() {
+                self.s.value(&mut self.skip)?;
+            } else if let Some(inner) = self.enter(next)? {
+                stack.push(inner);
+                continue 'child;
+            }
+            // A value is complete: close containers until one has another child.
+            while let Some(frame) = stack.last() {
+                if self.s.separator(frame.close)? {
+                    continue 'child;
+                }
+                stack.pop();
+            }
+        }
+        Ok(())
+    }
+
+    /// Begin the value that starts here. If it is a non-empty container that some pointer
+    /// leads further into, consume its opening bracket and return a frame for it;
+    /// otherwise consume the whole value, splatting it if a pointer selects it.
+    fn enter<'p>(&mut self, active: Active<'p>) -> Result<Option<Frame<'p>>> {
         self.s.skip_ws()?;
         if active.iter().any(|(p, d)| *d == p.tokens.len()) {
             // check_pointers ensures no other pointer continues into this value
-            return self.here();
+            self.here()?;
+            return Ok(None);
         }
-        match self.s.peek()? {
-            Some(b'[') => {
-                self.s.pos += 1;
-                if self.s.empty(b']')? {
-                    return Ok(());
-                }
-                let mut i = 0;
-                loop {
-                    let next: Vec<(&Pointer, usize)> = active
-                        .iter()
-                        .filter(|(p, d)| p.tokens[*d].matches_index(i))
-                        .map(|&(p, d)| (p, d + 1))
-                        .collect();
-                    if next.is_empty() {
-                        self.s.value(&mut self.skip)?;
-                    } else {
-                        self.walk(&next)?;
-                    }
-                    if !self.s.separator(b']')? {
-                        return Ok(());
-                    }
-                    i += 1;
-                }
+        let close = match self.s.peek()? {
+            Some(b'[') => b']',
+            Some(b'{') => b'}',
+            _ => {
+                // a scalar: no pointer can go further into it
+                self.s.value(&mut self.skip)?;
+                return Ok(None);
             }
-            Some(b'{') => {
-                self.s.pos += 1;
-                if self.s.empty(b'}')? {
-                    return Ok(());
-                }
-                loop {
-                    self.s.skip_ws()?;
-                    self.s.expect(b'"')?;
-                    self.key.buf.clear();
-                    self.s.string(&mut self.key)?;
-                    let name = decode_string(&self.key.buf);
-                    self.s.skip_ws()?;
-                    self.s.expect(b':')?;
-                    let next: Vec<(&Pointer, usize)> = active
-                        .iter()
-                        .filter(|(p, d)| p.tokens[*d].bytes == name)
-                        .map(|&(p, d)| (p, d + 1))
-                        .collect();
-                    if next.is_empty() {
-                        self.s.value(&mut self.skip)?;
-                    } else {
-                        self.walk(&next)?;
-                    }
-                    if !self.s.separator(b'}')? {
-                        return Ok(());
-                    }
-                }
-            }
-            // a scalar: no pointer can go further into it
-            _ => self.s.value(&mut self.skip),
+        };
+        self.s.pos += 1;
+        if self.s.empty(close)? {
+            return Ok(None);
         }
+        Ok(Some(Frame { active, close, index: 0 }))
     }
+}
+
+/// Pointers being followed, each with the number of its tokens matched so far.
+type Active<'p> = Vec<(&'p Pointer, usize)>;
+
+/// A container that `walk` is inside.
+struct Frame<'p> {
+    active: Active<'p>,
+    /// The bracket that ends it: `]` or `}`.
+    close: u8,
+    /// The index of the next element, for an array.
+    index: usize,
+}
+
+/// The pointers in `active` whose next token satisfies `matches`, moved past that token.
+fn advance<'p>(active: &[(&'p Pointer, usize)], matches: impl Fn(&Token) -> bool) -> Active<'p> {
+    active.iter().filter(|(p, d)| matches(&p.tokens[*d])).map(|&(p, d)| (p, d + 1)).collect()
 }
 
 /// Splat every top-level value in `input` to `output`, one item per line.
@@ -692,10 +715,18 @@ pub fn splat_at<R: Read, W: Write>(
     let active: Vec<(&Pointer, usize)> = pointers.iter().map(|p| (p, 0)).collect();
     loop {
         sp.s.skip_ws()?;
-        if sp.s.peek()?.is_none() {
+        let Some(first) = sp.s.peek()? else {
             return Ok(());
-        }
+        };
         sp.walk(&active)?;
+        // A top-level number or literal must not run into another: `truefalse`, `01`.
+        if first == b'-' || first.is_ascii_alphanumeric() {
+            if let Some(c) = sp.s.peek()? {
+                if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.') {
+                    return sp.s.err(format!("expected whitespace after a top-level value, found {}", show(c)));
+                }
+            }
+        }
     }
 }
 
@@ -767,6 +798,30 @@ mod tests {
         let n = 100_000;
         let s = format!("[{}{}]", "[".repeat(n), "]".repeat(n));
         assert_eq!(ok(&s).len(), 2 * n + 1);
+    }
+
+    #[test]
+    fn long_pointer_does_not_overflow_the_stack() {
+        let n = 200_000;
+        let doc = format!("{}[1]{}", "[".repeat(n), "]".repeat(n));
+        assert_eq!(at(&doc, &[&"/0".repeat(n)]), "1\n");
+    }
+
+    #[test]
+    fn error_offsets() {
+        // each case: text, and the offset of the offending byte
+        for (bad, offset) in [
+            ("[1 2]", 3), ("{\"a\" 1}", 5), ("{1:2}", 1), ("[tru]", 4), ("[\"\\x\"]", 3),
+            ("[\"\\u12g4\"]", 6), ("[\"a\u{1}\"]", 3), ("[1.]", 3), ("{\"a\":1 2}", 7), ("[1", 2),
+            ("truefalse", 4), ("[[1 2]]", 4),
+        ] {
+            // alone, and beyond the first buffer
+            for before in ["".to_string(), "[\"abc\"]\n".repeat(10_000)] {
+                let e = run(&(before.clone() + bad), ObjectMode::Singleton).unwrap_err();
+                let want = format!(" at byte {}", before.len() + offset);
+                assert!(e.ends_with(&want), "{bad:?}: {e}, expected{want}");
+            }
+        }
     }
 
     #[test]
@@ -857,6 +912,8 @@ mod tests {
         assert_eq!(at("{\"a\\/b\":[1],\"\\u0041\":[2]}", &["/a~1b"]), "1\n");
         assert_eq!(at("{\"\\u0041\":[2]}", &["/A"]), "2\n");
         assert_eq!(at("{\"\\ud83d\\ude00\":[3]}", &["/\u{1F600}"]), "3\n");
+        assert_eq!(at("{\"\\ud83d\\ude00\\u0041b\":[4]}", &["/\u{1F600}Ab"]), "4\n");
+        assert_eq!(at("{\"\\ud83d\\u0041\":[5]}", &["/\u{FFFD}A"]), "5\n");
     }
 
     #[test]

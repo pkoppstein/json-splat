@@ -3,6 +3,7 @@
 // pkoppstein@gmail.com with claude.ai
 
 use json_splat::{check_pointers, splat_at, Error, ObjectMode, Pointer};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -42,12 +43,32 @@ Options:
     )
 }
 
+/// A writer that remembers whether it failed, so that an output error is not
+/// reported as a problem with the input file.
+struct Output<W> {
+    inner: W,
+    failed: bool,
+}
+
+impl<W: Write> Write for Output<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let r = self.inner.write(buf);
+        self.failed |= matches!(&r, Err(e) if e.kind() != io::ErrorKind::Interrupted);
+        r
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        let r = self.inner.flush();
+        self.failed |= r.is_err();
+        r
+    }
+}
+
 fn main() -> ExitCode {
-    let mut args = std::env::args();
+    // Arguments need not be valid UTF-8: a file name may contain any bytes.
+    let mut args = std::env::args_os();
     let me = args
         .next()
-        .as_deref()
-        .map(|p| Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
+        .map(|p| Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "splat".into());
     let usage_error = |msg: String| {
@@ -56,23 +77,27 @@ fn main() -> ExitCode {
     };
 
     let mut mode = ObjectMode::Singleton;
-    let mut positional = Vec::new();
-    let mut pointer_texts: Vec<String> = Vec::new();
+    let mut positional: Vec<OsString> = Vec::new();
+    let mut pointer_texts: Vec<OsString> = Vec::new();
     let mut only_positional = false;
     while let Some(a) = args.next() {
-        if only_positional || a == "-" || !a.starts_with('-') {
+        let text = a.to_string_lossy();
+        if only_positional || a == "-" || !text.starts_with('-') {
             positional.push(a);
             continue;
         }
-        if let Some(v) = a.strip_prefix("--pointer=") {
-            pointer_texts.push(v.to_string());
+        if a.to_str().is_none() {
+            return usage_error(format!("option {text} is not valid UTF-8"));
+        }
+        if let Some(v) = text.strip_prefix("--pointer=") {
+            pointer_texts.push(v.into());
             continue;
         }
-        match a.as_str() {
+        match text.as_ref() {
             "--" => only_positional = true,
             "-p" | "--pointer" => match args.next() {
                 Some(v) => pointer_texts.push(v),
-                None => return usage_error(format!("option {a} needs a POINTER")),
+                None => return usage_error(format!("option {text} needs a POINTER")),
             },
             "-k" | "--kv" => mode = ObjectMode::KeyValue,
             "-h" | "--help" => {
@@ -83,7 +108,7 @@ fn main() -> ExitCode {
                 println!("{me} {VERSION}");
                 return ExitCode::SUCCESS;
             }
-            _ => return usage_error(format!("unknown option {a}")),
+            _ => return usage_error(format!("unknown option {text}")),
         }
     }
 
@@ -95,11 +120,15 @@ fn main() -> ExitCode {
     } else {
         positional
     };
-    let files = if files.is_empty() { vec!["-".to_string()] } else { files };
+    let files = if files.is_empty() { vec!["-".into()] } else { files };
 
     let mut pointers = Vec::new();
     for t in &pointer_texts {
-        match Pointer::parse(t) {
+        let parsed = match t.to_str() {
+            Some(t) => Pointer::parse(t),
+            None => Err(format!("{t:?} is not a JSON Pointer: it is not valid UTF-8")),
+        };
+        match parsed {
             Ok(p) => pointers.push(p),
             Err(msg) if positional_pointer => {
                 return usage_error(format!(
@@ -119,7 +148,8 @@ fn main() -> ExitCode {
     };
 
     let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(1 << 16, stdout.lock());
+    let output = Output { inner: stdout.lock(), failed: false };
+    let mut out = BufWriter::with_capacity(1 << 16, output);
     for f in &files {
         let result = if f == "-" {
             splat_at(io::stdin().lock(), &mut out, mode, &pointers)
@@ -129,14 +159,21 @@ fn main() -> ExitCode {
                 Err(e) => Err(Error::Io(e)),
             }
         };
-        if let Err(e) = result.and_then(|()| out.flush().map_err(Error::Io)) {
-            if let Error::Io(ref io) = e {
-                if io.kind() == io::ErrorKind::BrokenPipe {
-                    return ExitCode::SUCCESS; // e.g. `splat big.json | head`
-                }
+        // Whether or not there was an error, write the items found so far.
+        let flushed = out.flush();
+        if out.get_ref().failed {
+            let e = match (result, flushed) {
+                (Err(Error::Io(e)), _) | (_, Err(e)) => e,
+                _ => io::Error::other("unknown error"),
+            };
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return ExitCode::SUCCESS; // e.g. `splat big.json | head`
             }
-            let _ = out.flush();
-            let name = if f == "-" { "<stdin>" } else { f.as_str() };
+            eprintln!("{me}: error writing output: {e}");
+            return ExitCode::from(1);
+        }
+        if let Err(e) = result {
+            let name = if f == "-" { "<stdin>".into() } else { f.to_string_lossy() };
             eprintln!("{me}: {name}: {e}");
             return ExitCode::from(1);
         }

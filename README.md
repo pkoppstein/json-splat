@@ -47,7 +47,7 @@ $ echo '{"a": 1, "b": [2]}' | splat -k
   Lines, or concatenated JSON), each one is splatted in turn.
 * **Validation.** The input is checked against the JSON grammar as it is read. On a
   syntax error, `splat` reports the byte offset and exits with status 1; items before the
-  error have already been written.
+  error have already been written. Any error ends the run.
 * **Pipes.** `splat huge.json | head` stops quietly when `head` exits.
 
 ## Usage
@@ -141,10 +141,8 @@ already taken on crates.io.
 cargo test --release
 ```
 
-Most cases are in [`tests/splat.test`](tests/splat.test), in a format modelled on jq's
-`tests/jq.test`: the arguments, one line of input, and the expected output, with
-`%%FAIL` marking cases that must fail. Cases that need named files are in
-`tests/cli.rs`, with their data in `tests/data/`.
+See  [CORRECTNESS.md](CORRECTNESS.md) for the guarantees that splat is intended to honor,
+and how conformance is tested.
 
 ## Limitations and plans
 

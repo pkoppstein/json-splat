@@ -297,13 +297,25 @@ null
 %%FAIL 1 expected ',' or ']'
 []
 [1 2]
-1
 
 # a leading zero ends the number "0"; the "1" after it is then out of place
 %%FAIL 1 expected ',' or ']', found '1'
 []
 [01]
-0
+
+# top-level numbers and literals must not run together
+%%FAIL 1 found 'f' at byte 4
+[]
+truefalse
+
+%%FAIL 1 found '1' at byte 1
+[]
+01
+
+%%FAIL 1 found 't' at byte 4
+[]
+[7]1true
+7
 
 %%FAIL 1 unescaped control character
 ["/a", "-"]
@@ -317,6 +329,12 @@ null
 %%FAIL 1 unexpected end of input
 []
 [1, [2
+1
+
+# the last number may be incomplete, so it is not written
+%%FAIL 1 unexpected end of input
+[]
+[1, 23
 1
 
 # Context-dependent tests:

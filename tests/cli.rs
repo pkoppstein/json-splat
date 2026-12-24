@@ -144,3 +144,34 @@ fn closed_pipe_ends_quietly() {
     assert!(out.status.success(), "status {:?}", out.status);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
+
+#[cfg(unix)]
+#[test]
+fn arguments_need_not_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = std::ffi::OsStr::from_bytes(b"no-such-\xff.json");
+    let status = |args: &[&std::ffi::OsStr]| {
+        let o = Command::new(SPLAT).args(args).stdin(Stdio::null()).output().unwrap();
+        assert!(!stderr(&o).contains("panicked"), "{}", stderr(&o));
+        o.status.code()
+    };
+    assert_eq!(status(&[bad]), Some(1)); // an ordinary missing file
+    assert_eq!(status(&["-p".as_ref(), bad]), Some(2));
+    assert_eq!(status(&[std::ffi::OsStr::from_bytes(b"--pointer=/\xff")]), Some(2));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn output_errors_do_not_blame_the_input() {
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let mut child = Command::new(SPLAT)
+        .stdin(Stdio::piped())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"[1]").unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).starts_with("splat: error writing output: "), "{}", stderr(&o));
+}

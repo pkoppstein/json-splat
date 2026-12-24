@@ -1,0 +1,52 @@
+# Correctness
+
+This file sets out the guarantees that `splat` is intended to honor,
+and how conformance has been, and continues to be, tested.
+
+## Invariants
+
+These hold whenever `splat` exits with status 0. "Minus whitespace" means without the
+whitespace between tokens; whitespace inside strings is always kept.
+
+1. **Reconstruction.** For an array, `[`, the output lines joined by `,`, and `]` together
+   are the source, byte for byte, minus whitespace. The same is true of an object if the
+   outer braces of each line are dropped and `{` and `}` are used; and with `-k`, if each
+   key line is joined to its value line by `:`.
+2. **Count.** An array of *n* elements produces exactly *n* lines. An object of *n* members
+   produces *n* lines, or 2*n* with `-k`. Repeated keys count as separate members.
+3. **Order.** Lines are in the order of the source. In particular, an object's keys are
+   never sorted or merged.
+4. **Validity.** Each line is one complete JSON value.
+5. **Layout.** Whitespace between tokens in the source has no effect on the output.
+6. **Pointers.** The output for a pointer is what `splat` would produce for each selected
+   value by itself, in the order of the source, even if several pointers are given.
+
+The second, third and fourth follow from the first.
+
+If the input is cut short, the lines already written are a correct beginning of the full
+output. An item is written only once the comma or bracket after it has been read, so an
+incomplete number, such as `12` from `123`, is never written.
+
+## Exceptions
+
+* A scalar, at the top level or selected by a pointer, produces no output.
+* Strings are not checked for valid UTF-8. Invalid bytes are copied unchanged, so a line
+  is only as valid as its source in that respect. The same goes for unpaired surrogates
+  such as `"\ud800"`.
+
+## Resources
+
+* Memory use depends on the size of the largest item, not on the size of the input.
+  Values that no pointer selects are checked but not stored.
+* Neither deeply nested input nor a long pointer can overflow the call stack.
+
+## Tests
+
+`cargo test --release` runs them all.
+
+| File | What it tests |
+|---|---|
+| `tests/splat.test` | the command, case by case, in a format modelled on jq's `tests/jq.test`: arguments, one line of input, and the expected output, with `%%FAIL` marking cases that must fail |
+| `tests/invariants.rs` | the invariants above, on thousands of generated documents |
+| `tests/cli.rs` | the command with files, pipes and unusual arguments; its data is in `tests/data/` |
+| `src/lib.rs` | the parts: scanning, pointers, error positions, stack use |

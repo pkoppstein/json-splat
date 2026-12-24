@@ -1,0 +1,180 @@
+//! Checks the invariants listed in CORRECTNESS.md on generated documents.
+//! The generator is seeded, so every run tests the same documents.
+
+use json_splat::{splat, splat_at, ObjectMode, Pointer};
+
+const DOCUMENTS: u64 = 5_000;
+
+enum Value {
+    Scalar(&'static str),
+    Array(Vec<Value>),
+    Object(Vec<(&'static str, Value)>),
+}
+use Value::*;
+
+/// Scalars and keys, as JSON text, chosen to be awkward.
+const SCALARS: &[&str] = &[
+    "0", "-0.0", "1.50e+10", "1E-7", "100000000000000000000000000001", "true", "false", "null",
+    r#""""#, r#""  ""#, r#""a\u00e9\n\"\\""#, r#"", ] } : [ {""#, "\"é\u{2028}\u{85}\u{1F600}\"", r#""\ud800""#,
+];
+const KEYS: &[&str] = &[r#""a""#, r#""b""#, r#""a""#, r#""\u0061""#, r#""""#, r#""0""#, r#""-""#, r#""x\ny""#, "\"é\""];
+
+/// A small pseudo-random number generator (SplitMix64).
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+    fn value(&mut self, depth: usize) -> Value {
+        match self.below(if depth > 4 { 1 } else { 3 }) {
+            0 => Scalar(SCALARS[self.below(SCALARS.len())]),
+            1 => self.array(depth),
+            _ => self.object(depth),
+        }
+    }
+    fn array(&mut self, depth: usize) -> Value {
+        Array((0..self.below(5)).map(|_| self.value(depth + 1)).collect())
+    }
+    fn object(&mut self, depth: usize) -> Value {
+        Object((0..self.below(5)).map(|_| (KEYS[self.below(KEYS.len())], self.value(depth + 1))).collect())
+    }
+}
+
+/// Write `v` as JSON text, calling `ws` wherever whitespace is allowed.
+fn write(v: &Value, out: &mut String, ws: &mut dyn FnMut(&mut String)) {
+    let (open, close, n) = match v {
+        Scalar(s) => return out.push_str(s),
+        Array(a) => ('[', ']', a.len()),
+        Object(o) => ('{', '}', o.len()),
+    };
+    out.push(open);
+    ws(out);
+    for i in 0..n {
+        if i > 0 {
+            out.push(',');
+            ws(out);
+        }
+        match v {
+            Object(o) => {
+                out.push_str(o[i].0);
+                ws(out);
+                out.push(':');
+                ws(out);
+                write(&o[i].1, out, ws);
+            }
+            Array(a) => write(&a[i], out, ws),
+            Scalar(_) => unreachable!(),
+        }
+        ws(out);
+    }
+    out.push(close);
+}
+
+fn compact(v: &Value) -> String {
+    let mut s = String::new();
+    write(v, &mut s, &mut |_| {});
+    s
+}
+
+fn spaced(v: &Value, rng: &mut Rng) -> String {
+    let mut s = String::new();
+    write(v, &mut s, &mut |o| o.push_str(["", " ", "\n\t", "\r\n  "][rng.below(4)]));
+    s
+}
+
+fn lines(text: &str, mode: ObjectMode) -> Vec<String> {
+    let mut out = Vec::new();
+    splat(text.as_bytes(), &mut out, mode).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.is_empty() || out.ends_with('\n'));
+    out.split_terminator('\n').map(str::to_string).collect()
+}
+
+/// Reconstruction, and the count that goes with it. Order, losslessness and validity follow.
+#[test]
+fn output_reconstructs_the_source() {
+    let mut rng = Rng(1);
+    for _ in 0..DOCUMENTS {
+        let v = rng.array(0);
+        let Array(items) = &v else { unreachable!() };
+        let got = lines(&spaced(&v, &mut rng), ObjectMode::Singleton);
+        assert_eq!(got.len(), items.len());
+        assert_eq!(format!("[{}]", got.join(",")), compact(&v));
+
+        let v = rng.object(0);
+        let Object(members) = &v else { unreachable!() };
+        let text = spaced(&v, &mut rng);
+        let got = lines(&text, ObjectMode::Singleton);
+        assert_eq!(got.len(), members.len());
+        let inner: Vec<&str> =
+            got.iter().map(|l| l.strip_prefix('{').unwrap().strip_suffix('}').unwrap()).collect();
+        assert_eq!(format!("{{{}}}", inner.join(",")), compact(&v));
+
+        let got = lines(&text, ObjectMode::KeyValue);
+        assert_eq!(got.len(), 2 * members.len());
+        let pairs: Vec<String> = got.chunks(2).map(|kv| format!("{}:{}", kv[0], kv[1])).collect();
+        assert_eq!(format!("{{{}}}", pairs.join(",")), compact(&v));
+    }
+}
+
+/// Whitespace between tokens never affects the output.
+#[test]
+fn layout_does_not_matter() {
+    let mut rng = Rng(2);
+    for _ in 0..DOCUMENTS {
+        let v = rng.value(0);
+        for mode in [ObjectMode::Singleton, ObjectMode::KeyValue] {
+            assert_eq!(lines(&spaced(&v, &mut rng), mode), lines(&compact(&v), mode));
+        }
+    }
+}
+
+/// Splatting at a pointer gives what splatting the selected value by itself gives.
+#[test]
+fn pointer_output_is_the_selected_values_output() {
+    let mut rng = Rng(3);
+    for _ in 0..DOCUMENTS {
+        let (v, w) = (rng.value(1), rng.value(1));
+        let (pv, pw) = (spaced(&v, &mut rng), spaced(&w, &mut rng));
+        let mut expected = lines(&pv, ObjectMode::Singleton);
+        for (doc, pointers) in [
+            (format!("{{\"x\":{pw},\"y\":[{pw}, {pv}]}}"), vec!["/y/1"]),
+            (format!("[[{pw}],{{\"k\":{pv}}}]"), vec!["/-/k"]),
+        ] {
+            let ps: Vec<Pointer> = pointers.iter().map(|p| Pointer::parse(p).unwrap()).collect();
+            let mut out = Vec::new();
+            splat_at(doc.as_bytes(), &mut out, ObjectMode::Singleton, &ps).unwrap();
+            let got = String::from_utf8(out).unwrap();
+            assert_eq!(got.split_terminator('\n').collect::<Vec<_>>(), expected, "{doc}");
+        }
+        // two pointers: document order, whatever order they are given in
+        expected.extend(lines(&pw, ObjectMode::Singleton));
+        let doc = format!("{{\"p\":{pv},\"q\":{pw}}}");
+        let ps = [Pointer::parse("/q").unwrap(), Pointer::parse("/p").unwrap()];
+        let mut out = Vec::new();
+        splat_at(doc.as_bytes(), &mut out, ObjectMode::Singleton, &ps).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().split_terminator('\n').collect::<Vec<_>>(), expected);
+    }
+}
+
+/// If the input is cut short anywhere, the output is a beginning of the full output,
+/// ending with a whole line.
+#[test]
+fn truncated_input_gives_a_beginning_of_the_output() {
+    let mut rng = Rng(4);
+    for _ in 0..DOCUMENTS / 10 {
+        let (a, o) = (rng.array(0), rng.object(0));
+        let doc = format!("{} {}", spaced(&a, &mut rng), spaced(&o, &mut rng));
+        let mut full = Vec::new();
+        splat(doc.as_bytes(), &mut full, ObjectMode::Singleton).unwrap();
+        for cut in 0..doc.len() {
+            let mut out = Vec::new();
+            let _ = splat(&doc.as_bytes()[..cut], &mut out, ObjectMode::Singleton);
+            assert!(full.starts_with(&out) && (out.is_empty() || out.ends_with(b"\n")), "{doc:?} cut at {cut}");
+        }
+    }
+}

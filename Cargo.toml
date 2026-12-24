@@ -1,11 +1,11 @@
 [package]
 name = "json-splat"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
-description = "Splat (stream the top-level items of) JSON arrays and objects, losslessly and economically"
+description = "Splat JSON arrays and objects, at the top level or as specified by JSON Pointers, into JSON Lines, losslessly and efficiently"
 license = "MIT"
 readme = "README.md"
-keywords = ["json", "streaming", "cli", "jsonl"]
+keywords = ["json", "jsonl", "json-pointer", "memory-efficient", "streaming"]
 categories = ["command-line-utilities", "encoding"]
 repository = "https://github.com/pkoppstein/json-splat"
 authors = ["Peter Koppstein <pkoppstein@gmail.com>"]
