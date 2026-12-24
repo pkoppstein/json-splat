@@ -2,11 +2,13 @@
 name = "json-splat"
 version = "0.2.0"
 edition = "2021"
-description = "Splat (stream the top-level items of) huge JSON arrays and objects, losslessly and in little memory"
+description = "Splat (stream the top-level items of) JSON arrays and objects, losslessly and economically"
 license = "MIT"
 readme = "README.md"
 keywords = ["json", "streaming", "cli", "jsonl"]
 categories = ["command-line-utilities", "encoding"]
+repository = "https://github.com/pkoppstein/json-splat"
+authors = ["Peter Koppstein <pkoppstein@gmail.com>"]
 
 [[bin]]
 name = "splat"
@@ -17,3 +19,4 @@ path = "src/main.rs"
 [profile.release]
 lto = true
 codegen-units = 1
+
