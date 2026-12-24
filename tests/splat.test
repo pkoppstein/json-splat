@@ -1,0 +1,340 @@
+# Test cases for splat, in a format modelled on jq's tests/jq.test.
+#
+# Each case is:
+#   [%%FAIL STATUS TEXT]   optional: splat must exit with STATUS, and stderr must contain TEXT
+#   ARGS                   the arguments, as a JSON array of strings
+#   INPUT                  one line, given verbatim (plus a newline) on standard input
+#   OUTPUT ...             zero or more lines: the expected standard output
+#   (blank line)           ends the case
+#
+# A case without %%FAIL must exit with status 0.
+# Comment lines start with '#' but may appear only between cases.
+
+# The runner starts splat in the project's top folder, so a path relative to it works in the ARGS line;
+# note that the INPUT line is always required. Context-dependent tests are at the end of this file.
+
+# To run these tests and these alone: cargo test --release --test cases
+
+# ---- top-level arrays ----
+
+[]
+[1, "a", [2, 3], {"b": null}]
+1
+"a"
+[2,3]
+{"b":null}
+
+[]
+[]
+
+[]
+[[]]
+[]
+
+# whitespace between tokens is removed, whitespace inside strings is kept
+[]
+[ { "a" : [ 1 , 2 ] } , "x  y" ]
+{"a":[1,2]}
+"x  y"
+
+# ---- top-level objects ----
+
+[]
+{"a": 1, "b": [2]}
+{"a":1}
+{"b":[2]}
+
+["-k"]
+{"a": 1, "b": [2]}
+"a"
+1
+"b"
+[2]
+
+["--kv"]
+{"a": {"b": 1}}
+"a"
+{"b":1}
+
+[]
+{}
+
+# ---- scalars and several values ----
+
+# top-level scalars are checked and skipped
+[]
+1 "x" null true false -0.5e3
+
+[]
+[1] 7 {"k":true} [2,3]
+1
+{"k":true}
+2
+3
+
+# ---- lossless copying ----
+
+[]
+[100000000000000000000000000001, 1.50e+10, -0.0, 1E-7]
+100000000000000000000000000001
+1.50e+10
+-0.0
+1E-7
+
+[]
+["\u00e9\n\/\"", "é"]
+"\u00e9\n\/\""
+"é"
+
+# duplicate keys are kept, inside items and as members
+[]
+[{"a":1,"a":2}]
+{"a":1,"a":2}
+
+[]
+{"a":1,"a":2}
+{"a":1}
+{"a":2}
+
+# ---- the pointer "" (the whole document) ----
+
+["", "-"]
+{"a": 1, "b": [2]}
+{"a":1}
+{"b":[2]}
+
+["", "-"]
+[1, [2]]
+1
+[2]
+
+["-p", ""]
+[1, [2]]
+1
+[2]
+
+["-p", "", "-k"]
+{"a": 1}
+"a"
+1
+
+# ---- pointers to members and elements ----
+
+["/features", "-"]
+{"type": "X", "features": [{"n": 1}, {"n": 2}]}
+{"n":1}
+{"n":2}
+
+["/features/1", "-"]
+{"features": [[1], [2, 3]]}
+2
+3
+
+# an index with a leading zero is not an index
+["/a/01", "-"]
+{"a": [[1], [2]]}
+
+["/a/b/c", "-"]
+{"a": {"b": {"c": {"d": 1, "e": [2]}}}}
+{"d":1}
+{"e":[2]}
+
+# ---- "-" in a pointer ----
+
+# in an array: every element (scalar elements are skipped)
+["/-", "-"]
+[1, [2, 3], {"a": 4}]
+2
+3
+{"a":4}
+
+["/-/tags", "-"]
+[{"tags": ["x"]}, {"id": 2}, {"tags": ["y", "z"]}]
+"x"
+"y"
+"z"
+
+["/-/-", "-"]
+[[[1], [2]], [[3]]]
+1
+2
+3
+
+# in an object: an ordinary key
+["/-", "-"]
+{"-": [5], "x": [6]}
+5
+
+["/-", "-"]
+{"a": [1], "b": [2]}
+
+# ---- escapes in pointers and keys ----
+
+["/a~1b", "-"]
+{"a/b": [1], "a": {"b": [2]}}
+1
+
+["/~0x", "-"]
+{"~x": [1]}
+1
+
+# keys are compared after their escapes are decoded
+["/a~1b", "-"]
+{"a\/b": [1]}
+1
+
+["/A", "-"]
+{"\u0041": [2]}
+2
+
+# ---- duplicate keys along the path: all are followed ----
+
+["/a", "-"]
+{"a": [1], "b": [0], "a": [2]}
+1
+2
+
+# ---- nothing comes from nothing ----
+
+["/nope", "-"]
+{"a": [1]}
+
+["/5", "-"]
+[1, 2]
+
+# through a scalar
+["/a/0/x", "-"]
+{"a": [1]}
+
+# a selected scalar is skipped
+["/a", "-"]
+{"a": 3}
+
+# ---- several values in one input ----
+
+["/a", "-"]
+{"a": [1]} {"b": [9]} {"a": [2]} [3]
+1
+2
+
+# ---- several pointers ----
+
+# values come out in document order, not in the order of the -p options
+["-p", "/c", "-p", "/b", "-p", "/a"]
+{"b": [1, 2], "a": {"x": 3}, "c": [4]}
+1
+2
+{"x":3}
+4
+
+# identical pointers are merged
+["-p", "/b", "-p", "/b"]
+{"b": [1, 2]}
+1
+2
+
+["--pointer=/b"]
+{"b": [1]}
+1
+
+["--pointer", "/b"]
+{"b": [1]}
+1
+
+# "-" against a key that is not an array index: no overlap
+["-p", "/-", "-p", "/x"]
+{"-": [1], "x": [2]}
+1
+2
+
+# ---- errors ----
+
+# two or more arguments without -p: the first must be a pointer
+%%FAIL 2 is not a JSON Pointer
+["a.json", "b.json"]
+null
+
+%%FAIL 2 is not a JSON Pointer
+["-p", "features"]
+null
+
+%%FAIL 2 '~' must be followed by 0 or 1
+["-p", "/a~2"]
+null
+
+%%FAIL 2 overlap
+["-p", "/a", "-p", "/a/b"]
+null
+
+%%FAIL 2 overlap
+["-p", "/-/x", "-p", "/0/x"]
+null
+
+%%FAIL 2 overlap
+["-p", "", "-p", "/a"]
+null
+
+%%FAIL 2 needs a POINTER
+["-p"]
+null
+
+%%FAIL 2 unknown option
+["--frobnicate"]
+null
+
+# with one argument, it is a file
+%%FAIL 1 /features
+["/features"]
+null
+
+# items before a syntax error have already been written
+%%FAIL 1 expected a value, found 'x' at byte 7
+[]
+[1, 2, x]
+1
+2
+
+%%FAIL 1 expected ',' or ']'
+[]
+[1 2]
+1
+
+# a leading zero ends the number "0"; the "1" after it is then out of place
+%%FAIL 1 expected ',' or ']', found '1'
+[]
+[01]
+0
+
+%%FAIL 1 unescaped control character
+["/a", "-"]
+{"a": ["tab	here"]}
+
+# a syntax error in a part that no pointer selects is still an error
+%%FAIL 1 expected a value
+["/b", "-"]
+{"a": [1,], "b": [2]}
+
+%%FAIL 1 unexpected end of input
+[]
+[1, [2
+1
+
+# Context-dependent tests:
+
+["/features", "tests/data/pretty.json"]
+null
+{"id":1,"tags":["x","y"]}
+{"id":2}
+
+["-p", "/features", "tests/data/pretty.json", "-"]
+{"features": [3]}
+{"id":1,"tags":["x","y"]}
+{"id":2}
+3
+
+["-k", "-p", "/features/0", "tests/data/pretty.json"]
+ignored
+"id"
+1
+"tags"
+["x","y"]

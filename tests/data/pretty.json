@@ -1,0 +1,10 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "id": 1,
+      "tags": [ "x" , "y" ]
+    },
+    { "id": 2 }
+  ]
+}

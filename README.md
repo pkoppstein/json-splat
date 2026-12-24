@@ -135,6 +135,17 @@ cargo install --path . --locked
 This installs the command `splat`. The package is named `json-splat` because `splat` is
 already taken on crates.io.
 
+## Tests
+
+```
+cargo test --release
+```
+
+Most cases are in [`tests/splat.test`](tests/splat.test), in a format modelled on jq's
+`tests/jq.test`: the arguments, one line of input, and the expected output, with
+`%%FAIL` marking cases that must fail. Cases that need named files are in
+`tests/cli.rs`, with their data in `tests/data/`.
+
 ## Limitations and plans
 
 * Strings are not checked for valid UTF-8: invalid bytes are copied through unchanged.
