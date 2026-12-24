@@ -156,6 +156,15 @@ Most cases are in [`tests/splat.test`](tests/splat.test), in a format modelled o
   JSON Machine and Python's ijson respectively.
 * jq's `--stream` option.
 
+## Acknowledgements
+
+* Pointers follow [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) (JavaScript Object
+  Notation (JSON) Pointer, April 2013).
+* The use of `-` as a wildcard matching every array index comes from
+  [JSON Machine](https://github.com/halaxa/json-machine), by way of
+  [jm](https://github.com/pkoppstein/jm).
+* The format of `tests/splat.test` is modelled on jq's `tests/jq.test`.
+
 ## License
 
 MIT. Copyright (c) 2026 Peter Koppstein.
