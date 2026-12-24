@@ -1,0 +1,19 @@
+[package]
+name = "json-splat"
+version = "0.2.0"
+edition = "2021"
+description = "Splat (stream the top-level items of) huge JSON arrays and objects, losslessly and in little memory"
+license = "MIT"
+readme = "README.md"
+keywords = ["json", "streaming", "cli", "jsonl"]
+categories = ["command-line-utilities", "encoding"]
+
+[[bin]]
+name = "splat"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
