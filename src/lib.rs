@@ -5,11 +5,14 @@
 //! bytes to the output with insignificant whitespace removed. Numbers,
 //! string escapes and duplicate keys therefore come through exactly as
 //! written, and memory use is about one item plus the read buffer.
+//!
+//! JSON Pointers (RFC 6901) select what is splatted. As in jm, a `-` token
+//! matches every element of an array; in an object it is an ordinary key.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
-/// How the members of a top-level object are written.
+/// How the members of an object are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectMode {
     /// One singleton object per member: `{"key":value}`.
@@ -43,6 +46,136 @@ impl From<io::Error> for Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+
+// ---------------------------------------------------------------------------
+// JSON Pointers
+
+/// One reference token of a pointer, with `~1` and `~0` already decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Token {
+    bytes: Vec<u8>,
+    /// The array index this token denotes, if it is one ("0", or digits without a leading 0).
+    index: Option<usize>,
+}
+
+impl Token {
+    fn is_dash(&self) -> bool {
+        self.bytes == b"-"
+    }
+    fn matches_index(&self, i: usize) -> bool {
+        self.is_dash() || self.index == Some(i)
+    }
+    /// Could the two tokens select the same place in some document?
+    fn compatible(&self, other: &Token) -> bool {
+        self == other
+            || (self.is_dash() && other.index.is_some())
+            || (other.is_dash() && self.index.is_some())
+    }
+}
+
+/// A JSON Pointer (RFC 6901), e.g. `/features` or `/a~1b/0`; `""` is the whole document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    text: String,
+    tokens: Vec<Token>,
+}
+
+impl Pointer {
+    /// The pointer to the whole document.
+    pub fn root() -> Pointer {
+        Pointer { text: String::new(), tokens: Vec::new() }
+    }
+
+    /// Parse a pointer; it must be empty or start with `/`, and every `~` must be `~0` or `~1`.
+    pub fn parse(text: &str) -> std::result::Result<Pointer, String> {
+        if text.is_empty() {
+            return Ok(Pointer::root());
+        }
+        let Some(rest) = text.strip_prefix('/') else {
+            return Err(format!("{text:?} is not a JSON Pointer: it must be empty or start with '/'"));
+        };
+        let mut tokens = Vec::new();
+        for raw in rest.split('/') {
+            let mut bytes = Vec::with_capacity(raw.len());
+            let mut it = raw.bytes();
+            while let Some(b) = it.next() {
+                if b == b'~' {
+                    match it.next() {
+                        Some(b'0') => bytes.push(b'~'),
+                        Some(b'1') => bytes.push(b'/'),
+                        _ => return Err(format!("{text:?} is not a JSON Pointer: '~' must be followed by 0 or 1")),
+                    }
+                } else {
+                    bytes.push(b);
+                }
+            }
+            let index = match bytes.as_slice() {
+                b"0" => Some(0),
+                [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit) => {
+                    std::str::from_utf8(&bytes).ok().and_then(|s| s.parse().ok())
+                }
+                _ => None,
+            };
+            tokens.push(Token { bytes, index });
+        }
+        Ok(Pointer { text: text.to_string(), tokens })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Could some value selected by `self` contain, or be, a value selected by `other`?
+    fn covers(&self, other: &Pointer) -> bool {
+        self.tokens.len() <= other.tokens.len()
+            && self.tokens.iter().zip(&other.tokens).all(|(a, b)| a.compatible(b))
+    }
+}
+
+/// Merge identical pointers, and reject pairs where one could select something inside
+/// (or the same as) what the other selects, since the order of such output is undefined.
+pub fn check_pointers(pointers: &[Pointer]) -> std::result::Result<Vec<Pointer>, String> {
+    let mut out: Vec<Pointer> = Vec::new();
+    for p in pointers {
+        if out.iter().any(|q| q.tokens == p.tokens) {
+            continue;
+        }
+        if let Some(q) = out.iter().find(|q| q.covers(p) || p.covers(q)) {
+            return Err(format!(
+                "pointers {:?} and {:?} overlap: one may select a value inside the other's",
+                q.as_str(),
+                p.as_str()
+            ));
+        }
+        out.push(p.clone());
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Scanning
+
+/// Where scanned bytes go: kept in `buf` when `on`, discarded otherwise.
+struct Out {
+    buf: Vec<u8>,
+    on: bool,
+}
+
+impl Out {
+    fn new(on: bool) -> Self {
+        Out { buf: Vec::new(), on }
+    }
+    fn push(&mut self, b: u8) {
+        if self.on {
+            self.buf.push(b);
+        }
+    }
+    fn extend(&mut self, s: &[u8]) {
+        if self.on {
+            self.buf.extend_from_slice(s);
+        }
+    }
+}
 
 /// A buffered byte reader that keeps track of its offset in the input.
 struct Scanner<R> {
@@ -125,7 +258,7 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Copy a string, whose opening quote has already been consumed, to `out`.
-    fn string(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    fn string(&mut self, out: &mut Out) -> Result<()> {
         out.push(b'"');
         loop {
             if !self.fill()? {
@@ -139,7 +272,7 @@ impl<R: Read> Scanner<R> {
                     _ => self.pos += 1,
                 }
             }
-            out.extend_from_slice(&self.buf[start..self.pos]);
+            out.extend(&self.buf[start..self.pos]);
             if self.pos == self.len {
                 continue;
             }
@@ -178,7 +311,7 @@ impl<R: Read> Scanner<R> {
         }
     }
 
-    fn digits(&mut self, out: &mut Vec<u8>) -> Result<usize> {
+    fn digits(&mut self, out: &mut Out) -> Result<usize> {
         let mut n = 0;
         while let Some(b @ b'0'..=b'9') = self.peek()? {
             out.push(b);
@@ -189,7 +322,7 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Copy a number to `out`, checking it against the JSON grammar.
-    fn number(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    fn number(&mut self, out: &mut Out) -> Result<()> {
         if self.peek()? == Some(b'-') {
             out.push(b'-');
             self.pos += 1;
@@ -225,21 +358,21 @@ impl<R: Read> Scanner<R> {
         Ok(())
     }
 
-    fn literal(&mut self, word: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    fn literal(&mut self, word: &[u8], out: &mut Out) -> Result<()> {
         for &w in word {
             if self.next()? != w {
                 self.pos -= 1;
                 return self.err("invalid literal");
             }
         }
-        out.extend_from_slice(word);
+        out.extend(word);
         Ok(())
     }
 
     /// Copy one JSON value (after any leading whitespace) to `out`, minified.
     /// Nesting is tracked with an explicit stack, so depth is not limited by
     /// the call stack.
-    fn value(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    fn value(&mut self, out: &mut Out) -> Result<()> {
         let mut stack: Vec<u8> = Vec::new(); // b'[' or b'{'
         'value: loop {
             self.skip_ws()?;
@@ -304,7 +437,7 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Copy an object key and its colon to `out`.
-    fn key(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    fn key(&mut self, out: &mut Out) -> Result<()> {
         self.skip_ws()?;
         self.expect(b'"')?;
         self.string(out)?;
@@ -312,6 +445,30 @@ impl<R: Read> Scanner<R> {
         self.expect(b':')?;
         out.push(b':');
         Ok(())
+    }
+
+    /// After an element or member: consume `,` (returning true) or `close` (returning false).
+    fn separator(&mut self, close: u8) -> Result<bool> {
+        self.skip_ws()?;
+        match self.next()? {
+            b',' => Ok(true),
+            c if c == close => Ok(false),
+            c => {
+                self.pos -= 1;
+                self.err(format!("expected ',' or '{}', found {}", close as char, show(c)))
+            }
+        }
+    }
+
+    /// If the next non-blank byte is `close`, consume it and return true.
+    fn empty(&mut self, close: u8) -> Result<bool> {
+        self.skip_ws()?;
+        if self.peek()? == Some(close) {
+            self.pos += 1;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -323,6 +480,187 @@ fn show(b: u8) -> String {
     }
 }
 
+/// Decode a JSON string, given with its quotes and escapes as it appeared in valid input,
+/// to its UTF-8 bytes. A lone surrogate becomes U+FFFD.
+fn decode_string(raw: &[u8]) -> Vec<u8> {
+    let s = &raw[1..raw.len() - 1];
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    let hex4 = |b: &[u8]| -> u32 {
+        b.iter().fold(0, |acc, &h| acc * 16 + (h as char).to_digit(16).unwrap_or(0))
+    };
+    while i < s.len() {
+        if s[i] != b'\\' {
+            out.push(s[i]);
+            i += 1;
+            continue;
+        }
+        let e = s[i + 1];
+        i += 2;
+        let c = match e {
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let hi = hex4(&s[i..i + 4]);
+                i += 4;
+                let cp = if (0xD800..0xDC00).contains(&hi)
+                    && s.get(i) == Some(&b'\\')
+                    && s.get(i + 1) == Some(&b'u')
+                    && s.len() >= i + 6
+                {
+                    let lo = hex4(&s[i + 2..i + 6]);
+                    if (0xDC00..0xE000).contains(&lo) {
+                        i += 6;
+                        0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                    } else {
+                        hi
+                    }
+                } else {
+                    hi
+                };
+                char::from_u32(cp).unwrap_or('\u{FFFD}')
+            }
+            other => other as char, // '"', '\\', '/'
+        };
+        let mut b = [0; 4];
+        out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Splatting
+
+struct Splatter<'w, R, W> {
+    s: Scanner<R>,
+    w: &'w mut W,
+    mode: ObjectMode,
+    item: Out,
+    key: Out,
+    skip: Out,
+}
+
+impl<R: Read, W: Write> Splatter<'_, R, W> {
+    /// Splat the value that starts here: an array's elements, an object's members;
+    /// a scalar is checked and skipped.
+    fn here(&mut self) -> Result<()> {
+        match self.s.peek()? {
+            Some(b'[') => {
+                self.s.pos += 1;
+                if self.s.empty(b']')? {
+                    return Ok(());
+                }
+                loop {
+                    self.item.buf.clear();
+                    self.s.value(&mut self.item)?;
+                    self.item.buf.push(b'\n');
+                    self.w.write_all(&self.item.buf)?;
+                    if !self.s.separator(b']')? {
+                        return Ok(());
+                    }
+                }
+            }
+            Some(b'{') => {
+                self.s.pos += 1;
+                if self.s.empty(b'}')? {
+                    return Ok(());
+                }
+                let single = self.mode == ObjectMode::Singleton;
+                loop {
+                    self.item.buf.clear();
+                    if single {
+                        self.item.buf.push(b'{');
+                    }
+                    self.s.skip_ws()?;
+                    self.s.expect(b'"')?;
+                    self.s.string(&mut self.item)?;
+                    self.s.skip_ws()?;
+                    self.s.expect(b':')?;
+                    self.item.buf.push(if single { b':' } else { b'\n' });
+                    self.s.value(&mut self.item)?;
+                    if single {
+                        self.item.buf.push(b'}');
+                    }
+                    self.item.buf.push(b'\n');
+                    self.w.write_all(&self.item.buf)?;
+                    if !self.s.separator(b'}')? {
+                        return Ok(());
+                    }
+                }
+            }
+            _ => self.s.value(&mut self.skip),
+        }
+    }
+
+    /// Walk the value that starts here, following `active`: pairs of a pointer and how many
+    /// of its tokens have been matched so far. Values no pointer leads into are skipped.
+    fn walk(&mut self, active: &[(&Pointer, usize)]) -> Result<()> {
+        self.s.skip_ws()?;
+        if active.iter().any(|(p, d)| *d == p.tokens.len()) {
+            // check_pointers ensures no other pointer continues into this value
+            return self.here();
+        }
+        match self.s.peek()? {
+            Some(b'[') => {
+                self.s.pos += 1;
+                if self.s.empty(b']')? {
+                    return Ok(());
+                }
+                let mut i = 0;
+                loop {
+                    let next: Vec<(&Pointer, usize)> = active
+                        .iter()
+                        .filter(|(p, d)| p.tokens[*d].matches_index(i))
+                        .map(|&(p, d)| (p, d + 1))
+                        .collect();
+                    if next.is_empty() {
+                        self.s.value(&mut self.skip)?;
+                    } else {
+                        self.walk(&next)?;
+                    }
+                    if !self.s.separator(b']')? {
+                        return Ok(());
+                    }
+                    i += 1;
+                }
+            }
+            Some(b'{') => {
+                self.s.pos += 1;
+                if self.s.empty(b'}')? {
+                    return Ok(());
+                }
+                loop {
+                    self.s.skip_ws()?;
+                    self.s.expect(b'"')?;
+                    self.key.buf.clear();
+                    self.s.string(&mut self.key)?;
+                    let name = decode_string(&self.key.buf);
+                    self.s.skip_ws()?;
+                    self.s.expect(b':')?;
+                    let next: Vec<(&Pointer, usize)> = active
+                        .iter()
+                        .filter(|(p, d)| p.tokens[*d].bytes == name)
+                        .map(|&(p, d)| (p, d + 1))
+                        .collect();
+                    if next.is_empty() {
+                        self.s.value(&mut self.skip)?;
+                    } else {
+                        self.walk(&next)?;
+                    }
+                    if !self.s.separator(b'}')? {
+                        return Ok(());
+                    }
+                }
+            }
+            // a scalar: no pointer can go further into it
+            _ => self.s.value(&mut self.skip),
+        }
+    }
+}
+
 /// Splat every top-level value in `input` to `output`, one item per line.
 ///
 /// * array: each element;
@@ -331,76 +669,33 @@ fn show(b: u8) -> String {
 ///
 /// Items before a syntax error have already been written when it is reported.
 pub fn splat<R: Read, W: Write>(input: R, output: &mut W, mode: ObjectMode) -> Result<()> {
-    let mut s = Scanner::new(input);
-    let mut item = Vec::new();
+    splat_at(input, output, mode, &[Pointer::root()])
+}
+
+/// Like [`splat`], but splat the values that `pointers` select within each top-level value,
+/// in the order they occur in the input. A pointer that selects nothing produces nothing.
+/// `pointers` should first be checked with [`check_pointers`].
+pub fn splat_at<R: Read, W: Write>(
+    input: R,
+    output: &mut W,
+    mode: ObjectMode,
+    pointers: &[Pointer],
+) -> Result<()> {
+    let mut sp = Splatter {
+        s: Scanner::new(input),
+        w: output,
+        mode,
+        item: Out::new(true),
+        key: Out::new(true),
+        skip: Out::new(false),
+    };
+    let active: Vec<(&Pointer, usize)> = pointers.iter().map(|p| (p, 0)).collect();
     loop {
-        s.skip_ws()?;
-        match s.peek()? {
-            None => return Ok(()),
-            Some(b'[') => {
-                s.pos += 1;
-                s.skip_ws()?;
-                if s.peek()? == Some(b']') {
-                    s.pos += 1;
-                    continue;
-                }
-                loop {
-                    item.clear();
-                    s.value(&mut item)?;
-                    item.push(b'\n');
-                    output.write_all(&item)?;
-                    s.skip_ws()?;
-                    match s.next()? {
-                        b',' => continue,
-                        b']' => break,
-                        c => {
-                            s.pos -= 1;
-                            return s.err(format!("expected ',' or ']', found {}", show(c)));
-                        }
-                    }
-                }
-            }
-            Some(b'{') => {
-                s.pos += 1;
-                s.skip_ws()?;
-                if s.peek()? == Some(b'}') {
-                    s.pos += 1;
-                    continue;
-                }
-                loop {
-                    item.clear();
-                    if mode == ObjectMode::Singleton {
-                        item.push(b'{');
-                    }
-                    s.skip_ws()?;
-                    s.expect(b'"')?;
-                    s.string(&mut item)?;
-                    s.skip_ws()?;
-                    s.expect(b':')?;
-                    item.push(if mode == ObjectMode::Singleton { b':' } else { b'\n' });
-                    s.value(&mut item)?;
-                    if mode == ObjectMode::Singleton {
-                        item.push(b'}');
-                    }
-                    item.push(b'\n');
-                    output.write_all(&item)?;
-                    s.skip_ws()?;
-                    match s.next()? {
-                        b',' => continue,
-                        b'}' => break,
-                        c => {
-                            s.pos -= 1;
-                            return s.err(format!("expected ',' or '}}', found {}", show(c)));
-                        }
-                    }
-                }
-            }
-            Some(_) => {
-                // A top-level scalar: check it, write nothing.
-                item.clear();
-                s.value(&mut item)?;
-            }
+        sp.s.skip_ws()?;
+        if sp.s.peek()?.is_none() {
+            return Ok(());
         }
+        sp.walk(&active)?;
     }
 }
 
@@ -417,6 +712,13 @@ mod tests {
     }
     fn ok(input: &str) -> String {
         run(input, ObjectMode::Singleton).unwrap()
+    }
+    fn at(input: &str, ptrs: &[&str]) -> String {
+        let ps: Vec<Pointer> = ptrs.iter().map(|p| Pointer::parse(p).unwrap()).collect();
+        let ps = check_pointers(&ps).unwrap();
+        let mut out = Vec::new();
+        splat_at(input.as_bytes(), &mut out, ObjectMode::Singleton, &ps).unwrap();
+        String::from_utf8(out).unwrap()
     }
 
     #[test]
@@ -499,9 +801,91 @@ mod tests {
                 Ok(1)
             }
         }
-        let s = "[{\"k\" : \"v\\\"w\"}, -12.5e-3, [true,false,null]]";
+        let s = "{\"x\":[{\"k\" : \"v\\\"w\"}, -12.5e-3, [true,false,null]]}";
+        let ps = [Pointer::parse("/x").unwrap()];
         let mut out = Vec::new();
-        splat(OneByte(s.as_bytes()), &mut out, ObjectMode::Singleton).unwrap();
+        splat_at(OneByte(s.as_bytes()), &mut out, ObjectMode::Singleton, &ps).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "{\"k\":\"v\\\"w\"}\n-12.5e-3\n[true,false,null]\n");
+    }
+
+    // ---- pointers ----
+
+    #[test]
+    fn pointer_parsing() {
+        assert!(Pointer::parse("").unwrap().tokens.is_empty());
+        let p = Pointer::parse("/a~1b/~0c/0/01/-/").unwrap();
+        let t: Vec<&[u8]> = p.tokens.iter().map(|t| t.bytes.as_slice()).collect();
+        assert_eq!(t, [&b"a/b"[..], b"~c", b"0", b"01", b"-", b""]);
+        assert_eq!(p.tokens[2].index, Some(0));
+        assert_eq!(p.tokens[3].index, None); // leading zero: not an index
+        for bad in ["a", "features", "/a~2", "/a~"] {
+            assert!(Pointer::parse(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn pointer_to_member_and_index() {
+        let doc = "{\"type\":\"X\",\"features\":[{\"n\":1},{\"n\":2}],\"z\":[9]}";
+        assert_eq!(at(doc, &["/features"]), "{\"n\":1}\n{\"n\":2}\n");
+        assert_eq!(at(doc, &["/features/1"]), "{\"n\":2}\n");
+        assert_eq!(at(doc, &[""]), ok(doc));
+    }
+
+    #[test]
+    fn dash_means_every_element() {
+        assert_eq!(at("[1,[2,3]]", &["/-"]), "2\n3\n"); // 1 is a scalar: skipped
+        assert_eq!(at("[{\"a\":[1]},{\"a\":[2,3]},{\"b\":[4]}]", &["/-/a"]), "1\n2\n3\n");
+        // in an object, "-" is an ordinary key
+        assert_eq!(at("{\"-\":[5],\"x\":[6]}", &["/-"]), "5\n");
+    }
+
+    #[test]
+    fn all_duplicate_keys_followed() {
+        assert_eq!(at("{\"a\":[1],\"b\":[0],\"a\":[2]}", &["/a"]), "1\n2\n");
+    }
+
+    #[test]
+    fn nothing_comes_from_nothing() {
+        assert_eq!(at("{\"a\":[1]}", &["/b"]), "");
+        assert_eq!(at("[1,2]", &["/5"]), "");
+        assert_eq!(at("{\"a\":[1]}", &["/a/0/x"]), ""); // through a scalar
+        assert_eq!(at("{\"a\":3}", &["/a"]), ""); // target is a scalar
+    }
+
+    #[test]
+    fn keys_compared_after_decoding_escapes() {
+        assert_eq!(at("{\"a\\/b\":[1],\"\\u0041\":[2]}", &["/a~1b"]), "1\n");
+        assert_eq!(at("{\"\\u0041\":[2]}", &["/A"]), "2\n");
+        assert_eq!(at("{\"\\ud83d\\ude00\":[3]}", &["/\u{1F600}"]), "3\n");
+    }
+
+    #[test]
+    fn several_pointers_in_document_order() {
+        let doc = "{\"b\":[1,2],\"a\":{\"x\":3},\"c\":[4]}";
+        assert_eq!(at(doc, &["/c", "/b", "/a"]), "1\n2\n{\"x\":3}\n4\n");
+        assert_eq!(at(doc, &["/b", "/b"]), "1\n2\n"); // identical pointers merged
+    }
+
+    #[test]
+    fn overlapping_pointers_rejected() {
+        let p = |s: &str| Pointer::parse(s).unwrap();
+        assert!(check_pointers(&[p("/a"), p("/a/b")]).is_err());
+        assert!(check_pointers(&[p("/-/x"), p("/0/x")]).is_err());
+        assert!(check_pointers(&[p(""), p("/a")]).is_err());
+        assert!(check_pointers(&[p("/a"), p("/b")]).is_ok());
+        assert!(check_pointers(&[p("/-/x"), p("/0/y")]).is_ok());
+        assert!(check_pointers(&[p("/-"), p("/x")]).is_ok()); // "-" vs a non-index key
+    }
+
+    #[test]
+    fn skipped_values_still_validated() {
+        let ps = [Pointer::parse("/b").unwrap()];
+        let mut out = Vec::new();
+        assert!(splat_at(&b"{\"a\":[1,],\"b\":[2]}"[..], &mut out, ObjectMode::Singleton, &ps).is_err());
+    }
+
+    #[test]
+    fn several_documents_each_followed() {
+        assert_eq!(at("{\"a\":[1]} {\"a\":[2]} [3]", &["/a"]), "1\n2\n");
     }
 }

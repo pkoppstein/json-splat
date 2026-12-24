@@ -1,6 +1,6 @@
 [package]
 name = "json-splat"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Splat (stream the top-level items of) JSON arrays and objects, losslessly and economically"
 license = "MIT"

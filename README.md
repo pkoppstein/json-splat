@@ -53,14 +53,41 @@ $ echo '{"a": 1, "b": [2]}' | splat -k
 ## Usage
 
 ```
-splat [OPTIONS] [FILE ...]
+splat [OPTIONS] [FILE]
+splat [OPTIONS] POINTER FILE ...
+splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
 
-  -k, --kv       write each object member as two lines: the key, then the value
-  -h, --help     show help
-  -V, --version  show the version
+  -p, --pointer POINTER  splat the values POINTER selects; may be repeated
+  -k, --kv               write each object member as two lines: the key, then the value
+  -h, --help             show help
+  -V, --version          show the version
 ```
 
 With no FILE, or with `-`, `splat` reads standard input.
+
+## Selecting what to splat
+
+A [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) selects a value inside each
+input document to splat instead of the top level:
+
+```
+$ splat /features citylots.json         # each element of the "features" array
+$ splat /features - < citylots.json     # the same, from standard input
+$ splat -p /features citylots.json      # the same, with -p
+```
+
+* With one argument, it is a FILE. With two or more, the first is the POINTER, so to
+  splat several whole files use `''`, the pointer to the whole document:
+  `splat '' a.json b.json`.
+* With `-p`, every argument is a FILE. `-p` may be repeated; the selected values are
+  splatted in the order they occur in the input. Pointers that overlap (one could select
+  a value inside, or the same as, the other's) are rejected.
+* As in [jm](https://github.com/pkoppstein/jm), the token `-` selects every element of
+  an array: `splat /-/tags data.json` splats the `tags` array of each element of the
+  top-level array. In an object, `-` is an ordinary key.
+* If a key occurs more than once, every occurrence is followed.
+* A pointer that selects nothing produces nothing, and a selected scalar is skipped,
+  as at the top level.
 
 ## How it works
 
@@ -79,9 +106,17 @@ runs, each piped to `wc -l`:
 
 | Command | Elapsed | Peak memory |
 |---|---|---|
-| `splat jeopardy.json` | 0.12 s | 2.3 MB |
-| `jq -c '.[]' jeopardy.json` (jq 1.8.2) | 1.4 s | 228 MB |
-| `jq -cn --stream 'fromstream(1\|truncate_stream(inputs))' jeopardy.json` | 6.3 s | 2.2 MB |
+| `splat jeopardy.json` | 0.12 s | 2.4 MB |
+| `jq -c '.[]' jeopardy.json` (jq 1.8.2) | 1.4 s | 239 MB |
+| `jq -cn --stream 'fromstream(1\|truncate_stream(inputs))' jeopardy.json` | 6.3 s | 2.3 MB |
+
+And on `citylots.json`[^citylots] (a 189.8 MB GeoJSON object whose `features` array holds 206,560 objects):
+
+| Command | Elapsed | Peak memory |
+|---|---|---|
+| `splat /features citylots.json` | 0.50 s | 2.5 MB |
+| `jq -c '.features[]' citylots.json` | 6.2 s | 2.3 GB |
+| `jq -cn --stream 'fromstream(2\|truncate_stream(inputs\|select(.[0][0]=="features")))' citylots.json` | 60.5 s | 4.1 MB |
 
 Peak memory is that of the largest process in the pipeline.
 
@@ -103,8 +138,6 @@ already taken on crates.io.
 ## Limitations and plans
 
 * Strings are not checked for valid UTF-8: invalid bytes are copied through unchanged.
-* Only top-level items can be splatted. Selecting a nested array or object with a
-  JSON Pointer (RFC 6901) such as `/features` is planned.
 
 ## See also
 
@@ -126,3 +159,6 @@ See the LICENSE file.
     Also available at https://www.kaggle.com/datasets/aravindram11/jeopardy-dataset-updated .
     Other download links and the file's MD5 checksum are on the jq wiki page:
     [X - Experimental Benchmarks](https://github.com/jqlang/jq/wiki/X---Experimental-Benchmarks).
+
+[^citylots]: San Francisco's city lots as GeoJSON, from
+    [zemirco/sf-city-lots-json](https://github.com/zemirco/sf-city-lots-json).
