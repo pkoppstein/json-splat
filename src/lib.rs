@@ -21,6 +21,22 @@ pub enum ObjectMode {
     KeyValue,
 }
 
+/// What to write. An [`ObjectMode`] can be given wherever `Options` are expected; it means
+/// that mode and no scalars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// How the members of an object are written.
+    pub mode: ObjectMode,
+    /// Whether splatting a scalar writes the scalar itself, rather than nothing.
+    pub scalars: bool,
+}
+
+impl From<ObjectMode> for Options {
+    fn from(mode: ObjectMode) -> Self {
+        Options { mode, scalars: false }
+    }
+}
+
 /// An error, with the byte offset in the input at which it was detected.
 #[derive(Debug)]
 pub enum Error {
@@ -537,16 +553,19 @@ fn decode_string(raw: &[u8]) -> Vec<u8> {
 struct Splatter<'w, R, W> {
     s: Scanner<R>,
     w: &'w mut W,
-    mode: ObjectMode,
+    options: Options,
     item: Out,
+    /// `item` holds a scalar that has not been written yet.
+    pending: bool,
     key: Out,
     skip: Out,
 }
 
 impl<R: Read, W: Write> Splatter<'_, R, W> {
     /// Splat the value that starts here: an array's elements, an object's members;
-    /// a scalar is checked and skipped. An item is written only when the `,` or bracket after
-    /// it has been seen: until then, `12` might be a truncated `123`.
+    /// a scalar is checked, and left for `write_pending` if scalars are wanted. An item is
+    /// written only when the `,` or bracket after it has been seen: until then, `12` might be
+    /// a truncated `123`.
     fn here(&mut self) -> Result<()> {
         match self.s.peek()? {
             Some(b'[') => {
@@ -570,7 +589,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                 if self.s.empty(b'}')? {
                     return Ok(());
                 }
-                let single = self.mode == ObjectMode::Singleton;
+                let single = self.options.mode == ObjectMode::Singleton;
                 loop {
                     self.item.buf.clear();
                     if single {
@@ -594,8 +613,24 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     }
                 }
             }
+            _ if self.options.scalars => {
+                self.item.buf.clear();
+                self.s.value(&mut self.item)?;
+                self.item.buf.push(b'\n');
+                self.pending = true;
+                Ok(())
+            }
             _ => self.s.value(&mut self.skip),
         }
+    }
+
+    /// Write the scalar left by `here`, if any, now that what follows it has been checked.
+    fn write_pending(&mut self) -> Result<()> {
+        if self.pending {
+            self.pending = false;
+            self.w.write_all(&self.item.buf)?;
+        }
+        Ok(())
     }
 
     /// Walk the value that starts here, following `active`: pairs of a pointer and how many
@@ -631,7 +666,9 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             }
             // A value is complete: close containers until one has another child.
             while let Some(frame) = stack.last() {
-                if self.s.separator(frame.close)? {
+                let more = self.s.separator(frame.close)?;
+                self.write_pending()?;
+                if more {
                     continue 'child;
                 }
                 stack.pop();
@@ -687,12 +724,13 @@ fn advance<'p>(active: &[(&'p Pointer, usize)], matches: impl Fn(&Token) -> bool
 /// Splat every top-level value in `input` to `output`, one item per line.
 ///
 /// * array: each element;
-/// * object: each member, as `mode` says;
-/// * anything else (a scalar): checked and skipped.
+/// * object: each member, as the [`ObjectMode`] says;
+/// * anything else (a scalar): the scalar itself if [`Options::scalars`] is set; otherwise
+///   it is checked and skipped.
 ///
 /// Items before a syntax error have already been written when it is reported.
-pub fn splat<R: Read, W: Write>(input: R, output: &mut W, mode: ObjectMode) -> Result<()> {
-    splat_at(input, output, mode, &[Pointer::root()])
+pub fn splat<R: Read, W: Write>(input: R, output: &mut W, options: impl Into<Options>) -> Result<()> {
+    splat_at(input, output, options, &[Pointer::root()])
 }
 
 /// Like [`splat`], but splat the values that `pointers` select within each top-level value,
@@ -701,14 +739,15 @@ pub fn splat<R: Read, W: Write>(input: R, output: &mut W, mode: ObjectMode) -> R
 pub fn splat_at<R: Read, W: Write>(
     input: R,
     output: &mut W,
-    mode: ObjectMode,
+    options: impl Into<Options>,
     pointers: &[Pointer],
 ) -> Result<()> {
     let mut sp = Splatter {
         s: Scanner::new(input),
         w: output,
-        mode,
+        options: options.into(),
         item: Out::new(true),
+        pending: false,
         key: Out::new(true),
         skip: Out::new(false),
     };
@@ -727,6 +766,7 @@ pub fn splat_at<R: Read, W: Write>(
                 }
             }
         }
+        sp.write_pending()?;
     }
 }
 

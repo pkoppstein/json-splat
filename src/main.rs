@@ -2,7 +2,7 @@
 // (C) Copyright 2026 Peter Koppstein
 // pkoppstein@gmail.com with claude.ai
 
-use json_splat::{check_pointers, splat_at, Error, ObjectMode, Pointer};
+use json_splat::{check_pointers, splat_at, Error, ObjectMode, Options, Pointer};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -22,13 +22,13 @@ standard input) as JSON Lines, one item per line:
 
   array    each element
   object   each member, as {{\"key\":value}} (default) or, with -k, as two lines
-  scalar   skipped
+  scalar   skipped or, with --scalars, the scalar itself
 
 A JSON Pointer (RFC 6901) such as /features selects what to splat instead of
 the top level. With one argument, it is a FILE; with two or more, the first is
 the POINTER ('' for the top level). With -p, every argument is a FILE, and -p
 may be repeated. In a pointer, '-' selects every element of an array. A pointer
-that selects nothing, or selects a scalar, produces nothing.
+that selects nothing produces nothing.
 
 Items are copied as written, apart from whitespace between tokens, so numbers,
 escapes and duplicate keys are kept. Several JSON values in a row are splatted
@@ -37,6 +37,7 @@ in turn. On a syntax error, items already written stay written.
 Options:
   -p, --pointer POINTER  splat the values POINTER selects; may be repeated
   -k, --kv               write each object member as two lines: the key, then the value
+      --scalars          splat a scalar as itself instead of skipping it
   -h, --help             show this help
   -V, --version          show the version
 "
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
         ExitCode::from(2)
     };
 
-    let mut mode = ObjectMode::Singleton;
+    let mut options = Options::from(ObjectMode::Singleton);
     let mut positional: Vec<OsString> = Vec::new();
     let mut pointer_texts: Vec<OsString> = Vec::new();
     let mut only_positional = false;
@@ -99,7 +100,8 @@ fn main() -> ExitCode {
                 Some(v) => pointer_texts.push(v),
                 None => return usage_error(format!("option {text} needs a POINTER")),
             },
-            "-k" | "--kv" => mode = ObjectMode::KeyValue,
+            "-k" | "--kv" => options.mode = ObjectMode::KeyValue,
+            "--scalars" => options.scalars = true,
             "-h" | "--help" => {
                 print!("{}", usage(&me));
                 return ExitCode::SUCCESS;
@@ -152,10 +154,10 @@ fn main() -> ExitCode {
     let mut out = BufWriter::with_capacity(1 << 16, output);
     for f in &files {
         let result = if f == "-" {
-            splat_at(io::stdin().lock(), &mut out, mode, &pointers)
+            splat_at(io::stdin().lock(), &mut out, options, &pointers)
         } else {
             match File::open(f) {
-                Ok(file) => splat_at(file, &mut out, mode, &pointers),
+                Ok(file) => splat_at(file, &mut out, options, &pointers),
                 Err(e) => Err(Error::Io(e)),
             }
         };

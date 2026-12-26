@@ -25,11 +25,14 @@ The second, third and fourth follow from the first.
 
 If the input is cut short, the lines already written are a correct beginning of the full
 output. An item is written only once the comma or bracket after it has been read, so an
-incomplete number, such as `12` from `123`, is never written.
+incomplete number, such as `12` from `123`, is never written. (The one exception needs
+`--scalars`: a number at the top level may be ended by the end of the input, so if the
+input is cut short there, what is left of it is written.)
 
 ## Exceptions
 
-* A scalar, at the top level or selected by a pointer, produces no output.
+* A scalar, at the top level or selected by a pointer, produces no output or, with
+  `--scalars`, one line: the scalar itself.
 * Strings are not checked for valid UTF-8. Invalid bytes are copied unchanged, so a line
   is only as valid as its source in that respect. The same goes for unpaired surrogates
   such as `"\ud800"`.

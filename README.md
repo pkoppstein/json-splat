@@ -24,7 +24,7 @@ the whole document into memory; it is much faster than the usual streaming idiom
 |---|---|
 | array | each element, one per line |
 | object | each key-value pair as a single-key object per line, or as a pair of lines (the key and its value) if `-k` |
-| scalar (string, number, `true`, `false`, `null`) | nothing: it is checked and skipped |
+| scalar (string, number, `true`, `false`, `null`) | nothing: it is checked and skipped; or, with `--scalars`, the scalar itself |
 
 Examples:
 
@@ -59,6 +59,7 @@ splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
 
   -p, --pointer POINTER  splat the values POINTER selects; may be repeated
   -k, --kv               write each object member as two lines: the key, then the value
+      --scalars          splat a scalar as itself instead of skipping it
   -h, --help             show help
   -V, --version          show the version
 ```
@@ -98,7 +99,15 @@ $ splat -p /features citylots.json      # the same, with -p
   not match `e` followed by a combining accent.
 * If a key occurs more than once, every occurrence is followed.
 * A pointer that selects nothing produces nothing, and a selected scalar is skipped,
-  as at the top level.
+  as at the top level. With `--scalars`, it is written instead, so nothing is lost if, say,
+  `tags` is sometimes an array and sometimes a single string:
+
+  ```
+  $ echo '[{"tags": "x"}, {"tags": ["y", "z"]}]' | splat --scalars -p /-/tags
+  "x"
+  "y"
+  "z"
+  ```
 
 ## How it works
 

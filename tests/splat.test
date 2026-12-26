@@ -502,6 +502,74 @@ null
 1
 
 ##########################
+# ---- --scalars ----
+
+# at the top level; arrays and objects are splatted as usual
+["--scalars"]
+7 "x  y" null [1, [2]] true {"a": 3} -1.50e+10 "\u00e9"
+7
+"x  y"
+null
+1
+[2]
+true
+{"a":3}
+-1.50e+10
+"\u00e9"
+
+["--scalars", "-k"]
+{"a": 1} 2
+"a"
+1
+2
+
+# selected by a pointer: in an array, in an object, and as the last thing in each
+["--scalars", "/-/tags", "-"]
+[{"tags": "x"}, {"tags": ["y", "z"]}, {"id": 1}, {"tags": null, "id": 2}, {"tags": 5}]
+"x"
+"y"
+"z"
+null
+5
+
+["--scalars", "/-", "-"]
+[1, [2, 3], [], {}, {"a": 4}, false]
+1
+2
+3
+{"a":4}
+false
+
+# in the order of the input, whatever the order of the pointers
+["--scalars", "-p", "/c", "-p", "/b/x", "-p", "/a"]
+{"a": 1, "b": {"y": 0, "x": 2}, "c": 3}
+1
+2
+3
+
+# a pointer cannot go into a scalar
+["--scalars", "/a/b", "-"]
+{"a": 1}
+
+# an incomplete or invalid scalar is not written
+%%FAIL 1 unexpected end of input
+["--scalars", "/a", "-"]
+{"a": 12
+
+%%FAIL 1 expected ',' or ']'
+["--scalars", "/-", "-"]
+[1, 2 3]
+1
+
+%%FAIL 1 expected whitespace after a top-level value
+["--scalars"]
+5 01
+5
+
+%%FAIL 2 unknown option --scalar
+["--scalar"]
+null
+
 # Context-dependent tests:
 
 ["/features", "tests/data/pretty.json"]

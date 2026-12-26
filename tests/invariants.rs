@@ -1,7 +1,7 @@
 //! Checks the invariants listed in CORRECTNESS.md on generated documents.
 //! The generator is seeded, so every run tests the same documents.
 
-use json_splat::{splat, splat_at, ObjectMode, Pointer};
+use json_splat::{splat, splat_at, ObjectMode, Options, Pointer};
 
 const DOCUMENTS: u64 = 5_000;
 
@@ -175,6 +175,47 @@ fn truncated_input_gives_a_beginning_of_the_output() {
             let mut out = Vec::new();
             let _ = splat(&doc.as_bytes()[..cut], &mut out, ObjectMode::Singleton);
             assert!(full.starts_with(&out) && (out.is_empty() || out.ends_with(b"\n")), "{doc:?} cut at {cut}");
+        }
+    }
+}
+
+/// With `scalars`, a scalar gives one line, itself; arrays and objects are not affected.
+#[test]
+fn scalars() {
+    let mut rng = Rng(5);
+    let ps = [Pointer::parse("/-/k").unwrap()];
+    for _ in 0..DOCUMENTS {
+        let values: Vec<Value> = (0..4).map(|_| rng.value(0)).collect();
+        for mode in [ObjectMode::Singleton, ObjectMode::KeyValue] {
+            let options = Options { mode, scalars: true };
+            let mut expected = String::new();
+            for v in &values {
+                match v {
+                    Scalar(s) => expected.push_str(&format!("{s}\n")),
+                    _ => lines(&compact(v), mode).iter().for_each(|l| expected.push_str(&format!("{l}\n"))),
+                }
+            }
+            let texts: Vec<String> = values.iter().map(|v| spaced(v, &mut rng)).collect();
+            let mut out = Vec::new();
+            splat(texts.join("\n").as_bytes(), &mut out, options).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
+
+            // the same values, selected by a pointer
+            let members: Vec<String> = texts.iter().map(|t| format!("{{\"x\":0, \"k\": {t}}}")).collect();
+            let doc = format!("[{}]", members.join(" , "));
+            let mut out = Vec::new();
+            splat_at(doc.as_bytes(), &mut out, options, &ps).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
+
+            // cut short, it gives whole lines from the beginning of the same output
+            let mut cut = rng.below(doc.len());
+            while !doc.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let mut out = Vec::new();
+            let _ = splat_at(&doc.as_bytes()[..cut], &mut out, options, &ps);
+            assert!(out.is_empty() || out.ends_with(b"\n"));
+            assert!(expected.as_bytes().starts_with(&out));
         }
     }
 }
