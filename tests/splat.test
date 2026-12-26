@@ -1,5 +1,9 @@
 # Test cases for splat, in a format modelled on jq's tests/jq.test.
-#
+# To run just these: cargo test --release --test cases
+# Other examples:
+# cargo test --release --test cases -- -v 'several pointers'
+# cargo test --release --test cases -- -v 450
+
 # Each case is:
 #   [%%FAIL STATUS TEXT]   optional: splat must exit with STATUS, and stderr must contain TEXT
 #   ARGS                   the arguments, as a JSON array of strings
@@ -337,6 +341,167 @@ truefalse
 [1, 23
 1
 
+# ==== More JSON Pointer cases ====
+
+# ---- kinds of token against kinds of container ----
+
+# in an object, a number is an ordinary key, with or without a leading zero
+["/0", "-"]
+{"0": [1], "00": [2]}
+1
+
+["/01", "-"]
+{"1": [1], "01": [2]}
+2
+
+# in an array, only an index or "-" matches: not a name, a negative number, or an empty token
+["/a", "-"]
+[{"a": [1]}, [2]]
+
+["/-1", "-"]
+[[1], [2]]
+
+["/", "-"]
+[[1], [2]]
+
+# an index too large to represent matches nothing
+["/99999999999999999999999999", "-"]
+[[1], [2]]
+
+# the empty token is the empty key, which is not the same as the pointer ""
+["/", "-"]
+{"": [1], "a": [2]}
+1
+
+["/a//b", "-"]
+{"a": {"": {"b": [1]}, "b": [2]}}
+1
+
+# "-", an index and a name in one pointer
+["/-/a/1", "-"]
+[{"a": [[1], [2]]}, {"a": [[3]]}, [4], {"a": [[5], {"b": 6}]}]
+2
+{"b":6}
+
+# ---- what is selected ----
+
+["/a", "-"]
+{"a": [], "b": [1]}
+
+["/-", "-"]
+[[], {}, [1]]
+1
+
+["-k", "/-", "-"]
+[{"a": 1}, [2], {"b": {"c": 3}}]
+"a"
+1
+2
+"b"
+{"c":3}
+
+# ---- escapes and unusual keys ----
+
+# ~01 means "~1", not "/": see RFC 6901, section 4
+["/~01", "-"]
+{"~1": [1], "/": [2]}
+1
+
+# these characters are not special, though some are in JSONPath or in URLs
+["/*", "-"]
+{"*": [1], "a": [2]}
+1
+
+["/c%25d", "-"]
+{"c%d": [1], "c%25d": [2]}
+2
+
+["/i\\j", "-"]
+{"i\\j": [1]}
+1
+
+# keys are case-sensitive, and are not normalized: U+00E9 is not "e" followed by U+0301
+["/A", "-"]
+{"a": [1], "A": [2]}
+2
+
+["/\u00e9", "-"]
+{"e\u0301": [1], "\u00e9": [2], "é": [3]}
+2
+3
+
+# a key may be written as a pair of surrogates
+["/🦀", "-"]
+{"\ud83d\ude00": [1], "\ud83e\udd80": [2], "🦀": [3]}
+2
+3
+
+["/a😀b/c", "-"]
+{"a\ud83d\ude00b": {"c": [1]}, "a\ud83d\ude00": {"c": [2]}}
+1
+
+# unpaired surrogates in other keys do no harm
+["/a", "-"]
+{"\ud83d": [1], "\ud83dx": [2], "\ud83d\n": [3], "\ud83d\u0061": [4], "\ude00": [5], "a": [6]}
+6
+
+# ---- duplicate keys ----
+
+# along the path, whatever the spelling of the key and the type of its value
+["/a/b", "-"]
+{"a": {"b": [1]}, "a": 2, "\u0061": {"b": [3], "b": [4]}}
+1
+3
+4
+
+# ---- several pointers ----
+
+# pointers with a common beginning
+["-p", "/a/y", "-p", "/a/x"]
+{"a": {"x": [1], "y": [2], "z": [3]}}
+1
+2
+
+# "-" and an index that part ways later on
+["-p", "/-/x", "-p", "/1/y"]
+[{"x": [1], "y": [2]}, {"y": [3], "x": [4]}]
+1
+3
+4
+
+# overlap is detected in either order, and at the same depth
+%%FAIL 2 pointers "/a/b" and "/a" overlap
+["-p", "/a/b", "-p", "/a"]
+null
+
+%%FAIL 2 overlap
+["-p", "/-", "-p", "/0"]
+null
+
+# ---- errors ----
+
+# JSONPath is not supported
+%%FAIL 2 is not a JSON Pointer
+["$.a[*]", "-"]
+{"a": [1]}
+
+%%FAIL 2 '~' must be followed by 0 or 1
+["/a~", "-"]
+{"a~": [1]}
+
+# the input is checked to the end, even after the selected value
+%%FAIL 1 invalid literal
+["/a", "-"]
+{"a": [1], "b": [trap]}
+1
+
+# the input is cut short inside the selected value
+%%FAIL 1 unexpected end of input
+["/a", "-"]
+{"a": [1, 23
+1
+
+##########################
 # Context-dependent tests:
 
 ["/features", "tests/data/pretty.json"]

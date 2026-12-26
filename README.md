@@ -82,9 +82,20 @@ $ splat -p /features citylots.json      # the same, with -p
 * With `-p`, every argument is a FILE. `-p` may be repeated; the selected values are
   splatted in the order they occur in the input. Pointers that overlap (one could select
   a value inside, or the same as, the other's) are rejected.
-* As in [jm](https://github.com/pkoppstein/jm), the token `-` selects every element of
-  an array: `splat /-/tags data.json` splats the `tags` array of each element of the
-  top-level array. In an object, `-` is an ordinary key.
+* The token `-`, when applied to an array, iterates over it: each element is selected in
+  turn. For an object, `-` is an ordinary key, as in RFC 6901. Each selected value is
+  then splatted by itself. In jq's notation, when `-` is applied to an array:
+
+  | Pointer | Values that are splatted |
+  | --- | --- |
+  | `/a` | `.a` |
+  | `/-` | `.[]` |
+  | `/a/-` | `.a[]` |
+  | `/-/tags` | `.[].tags` |
+
+* Keys are compared character by character, after decoding escapes such as `\u00e9`. As
+  RFC 6901 specifies, there is no Unicode normalization: `é` as a single character does
+  not match `e` followed by a combining accent.
 * If a key occurs more than once, every occurrence is followed.
 * A pointer that selects nothing produces nothing, and a selected scalar is skipped,
   as at the top level.
@@ -109,6 +120,8 @@ runs, each piped to `wc -l`:
 | `splat jeopardy.json` | 0.12 s | 2.4 MB |
 | `jq -c '.[]' jeopardy.json` (jq 1.8.2) | 1.4 s | 239 MB |
 | `jq -cn --stream 'fromstream(1\|truncate_stream(inputs))' jeopardy.json` | 6.3 s | 2.3 MB |
+| `jm jeopardy.json` | 5.0 s | 34 MB |
+| `jm.py jeopardy.json` | 3.7 s | 18 MB |
 
 And on `citylots.json`[^citylots] (a 189.8 MB GeoJSON object whose `features` array holds 206,560 objects):
 
@@ -117,8 +130,13 @@ And on `citylots.json`[^citylots] (a 189.8 MB GeoJSON object whose `features` ar
 | `splat /features citylots.json` | 0.50 s | 2.5 MB |
 | `jq -c '.features[]' citylots.json` | 6.2 s | 2.3 GB |
 | `jq -cn --stream 'fromstream(2\|truncate_stream(inputs\|select(.[0][0]=="features")))' citylots.json` | 60.5 s | 4.1 MB |
+| `jm --pointer=/features citylots.json` | 8.8 s | 35 MB |
+| `jm.py -i features.item citylots.json` | 10.3 s | 21 MB |
 
 Peak memory is that of the largest process in the pipeline.
+
+[jm and jm.py](https://github.com/pkoppstein/jm) were run with PHP 8.3 and JSON Machine 1.2.8,
+and with Python 3.13 and ijson 3.6.0, respectively.
 
 ## Installation
 

@@ -14,6 +14,11 @@ authors = ["Peter Koppstein <pkoppstein@gmail.com>"]
 name = "splat"
 path = "src/main.rs"
 
+# its own main function, for its own options and report
+[[test]]
+name = "cases"
+harness = false
+
 [dependencies]
 
 [profile.release]
