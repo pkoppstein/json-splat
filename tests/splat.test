@@ -2,7 +2,7 @@
 # To run just these: cargo test --release --test cases
 # Other examples:
 # cargo test --release --test cases -- -v 'several pointers'
-# cargo test --release --test cases -- -v 450
+# cargo test --release --test cases -- -v 451
 
 # Each case is:
 #   [%%FAIL STATUS TEXT]   optional: splat must exit with STATUS, and stderr must contain TEXT
@@ -568,6 +568,61 @@ false
 
 %%FAIL 2 unknown option --scalar
 ["--scalar"]
+null
+
+# ---- --keys ----
+
+# only the keys of an object are written, as they appear in the input
+["--keys"]
+{"a": 1, "b" : [2, {"c": 3}], "a": {"d": 4}, "\u00e9  x": null, "": {}}
+"a"
+"b"
+"a"
+"\u00e9  x"
+""
+
+# arrays and scalars produce nothing
+["--keys"]
+[1, {"a": 2}] 3 "x" {} {"b": 4} []
+"b"
+
+["--keys", "/-", "-"]
+[{"a": 1, "b": 2}, [{"c": 3}], 4, {"b": 5}]
+"a"
+"b"
+"b"
+
+["--keys", "-p", "/y", "-p", "/x/z"]
+{"x": {"z": {"a": 1}, "w": {"b": 2}}, "y": {"c": 3}}
+"a"
+"c"
+
+# values are still checked
+%%FAIL 1 expected a value
+["--keys"]
+{"a": 1, "b": [2, ], "c": 3}
+"a"
+
+%%FAIL 1 expected a value
+["--keys"]
+{"a": 1} [2, ]
+"a"
+
+%%FAIL 1 unexpected end of input
+["--keys"]
+{"a": 1, "b": 2
+"a"
+
+%%FAIL 2 --keys cannot be used with -k
+["--keys", "-k"]
+null
+
+%%FAIL 2 --keys cannot be used with -k
+["--kv", "--keys"]
+null
+
+%%FAIL 2 --keys cannot be used with --scalars
+["--scalars", "--keys"]
 null
 
 # Context-dependent tests:

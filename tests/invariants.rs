@@ -116,6 +116,8 @@ fn output_reconstructs_the_source() {
 
         let got = lines(&text, ObjectMode::KeyValue);
         assert_eq!(got.len(), 2 * members.len());
+        let keys: Vec<&String> = got.iter().step_by(2).collect();
+        assert_eq!(lines(&text, ObjectMode::Keys).iter().collect::<Vec<_>>(), keys);
         let pairs: Vec<String> = got.chunks(2).map(|kv| format!("{}:{}", kv[0], kv[1])).collect();
         assert_eq!(format!("{{{}}}", pairs.join(",")), compact(&v));
     }

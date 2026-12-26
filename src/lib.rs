@@ -14,11 +14,15 @@ use std::io::{self, Read, Write};
 
 /// How the members of an object are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ObjectMode {
     /// One singleton object per member: `{"key":value}`.
     Singleton,
     /// Two lines per member: the key, then the value.
     KeyValue,
+    /// One line per member: the key alone. Values are checked but not stored, and arrays,
+    /// having no keys, produce nothing.
+    Keys,
 }
 
 /// What to write. An [`ObjectMode`] can be given wherever `Options` are expected; it means
@@ -567,7 +571,9 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
     /// written only when the `,` or bracket after it has been seen: until then, `12` might be
     /// a truncated `123`.
     fn here(&mut self) -> Result<()> {
+        let keys_only = self.options.mode == ObjectMode::Keys;
         match self.s.peek()? {
+            Some(b'[') if keys_only => self.s.value(&mut self.skip),
             Some(b'[') => {
                 self.s.pos += 1;
                 if self.s.empty(b']')? {
@@ -601,11 +607,15 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     self.s.skip_ws()?;
                     self.s.expect(b':')?;
                     self.item.buf.push(if single { b':' } else { b'\n' });
-                    self.s.value(&mut self.item)?;
-                    if single {
-                        self.item.buf.push(b'}');
+                    if keys_only {
+                        self.s.value(&mut self.skip)?;
+                    } else {
+                        self.s.value(&mut self.item)?;
+                        if single {
+                            self.item.buf.push(b'}');
+                        }
+                        self.item.buf.push(b'\n');
                     }
-                    self.item.buf.push(b'\n');
                     let more = self.s.separator(b'}')?;
                     self.w.write_all(&self.item.buf)?;
                     if !more {
@@ -723,7 +733,7 @@ fn advance<'p>(active: &[(&'p Pointer, usize)], matches: impl Fn(&Token) -> bool
 
 /// Splat every top-level value in `input` to `output`, one item per line.
 ///
-/// * array: each element;
+/// * array: each element, or nothing if the mode is [`ObjectMode::Keys`];
 /// * object: each member, as the [`ObjectMode`] says;
 /// * anything else (a scalar): the scalar itself if [`Options::scalars`] is set; otherwise
 ///   it is checked and skipped.

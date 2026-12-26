@@ -20,9 +20,12 @@ fn usage(me: &str) -> String {
 Write the top-level items of each JSON value in each FILE (default, or '-':
 standard input) as JSON Lines, one item per line:
 
-  array    each element
-  object   each member, as {{\"key\":value}} (default) or, with -k, as two lines
-  scalar   skipped or, with --scalars, the scalar itself
+           default                         with -k          with --keys
+  array    each element                    the same         nothing
+  object   each member, as {{\"key\":value}}   key, then value  each key
+  scalar   nothing                         the same         nothing
+
+With --scalars, alone or with -k, a scalar produces itself.
 
 A JSON Pointer (RFC 6901) such as /features selects what to splat instead of
 the top level. With one argument, it is a FILE; with two or more, the first is
@@ -37,7 +40,10 @@ in turn. On a syntax error, items already written stay written.
 Options:
   -p, --pointer POINTER  splat the values POINTER selects; may be repeated
   -k, --kv               write each object member as two lines: the key, then the value
-      --scalars          splat a scalar as itself instead of skipping it
+      --keys             write only the keys of objects; arrays and scalars produce
+                         nothing. Cannot be used with -k or --scalars
+      --scalars          write a scalar as itself instead of skipping it; may be used
+                         with -k, but not with --keys
   -h, --help             show this help
   -V, --version          show the version
 "
@@ -78,6 +84,7 @@ fn main() -> ExitCode {
     };
 
     let mut options = Options::from(ObjectMode::Singleton);
+    let (mut kv, mut keys) = (false, false);
     let mut positional: Vec<OsString> = Vec::new();
     let mut pointer_texts: Vec<OsString> = Vec::new();
     let mut only_positional = false;
@@ -100,7 +107,8 @@ fn main() -> ExitCode {
                 Some(v) => pointer_texts.push(v),
                 None => return usage_error(format!("option {text} needs a POINTER")),
             },
-            "-k" | "--kv" => options.mode = ObjectMode::KeyValue,
+            "-k" | "--kv" => kv = true,
+            "--keys" => keys = true,
             "--scalars" => options.scalars = true,
             "-h" | "--help" => {
                 print!("{}", usage(&me));
@@ -113,6 +121,14 @@ fn main() -> ExitCode {
             _ => return usage_error(format!("unknown option {text}")),
         }
     }
+
+    options.mode = match (kv, keys) {
+        (true, true) => return usage_error("--keys cannot be used with -k".into()),
+        (_, true) if options.scalars => return usage_error("--keys cannot be used with --scalars".into()),
+        (true, _) => ObjectMode::KeyValue,
+        (_, true) => ObjectMode::Keys,
+        _ => ObjectMode::Singleton,
+    };
 
     // Without -p, the first of two or more arguments is the pointer.
     let positional_pointer = pointer_texts.is_empty() && positional.len() >= 2;

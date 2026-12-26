@@ -14,6 +14,8 @@ whitespace between tokens; whitespace inside strings is always kept.
    key line is joined to its value line by `:`.
 2. **Count.** An array of *n* elements produces exactly *n* lines. An object of *n* members
    produces *n* lines, or 2*n* with `-k`. Repeated keys count as separate members.
+   With `--keys`, an object produces the *n* key lines that `-k` would write, and nothing
+   else; an array produces nothing.
 3. **Order.** Lines are in the order of the source. In particular, an object's keys are
    never sorted or merged.
 4. **Validity.** Each line is one complete JSON value.
@@ -21,7 +23,8 @@ whitespace between tokens; whitespace inside strings is always kept.
 6. **Pointers.** The output for a pointer is what `splat` would produce for each selected
    value by itself, in the order of the source, even if several pointers are given.
 
-The second, third and fourth follow from the first.
+Except for `--keys`, which the first does not cover, the second, third and fourth follow
+from the first.
 
 If the input is cut short, the lines already written are a correct beginning of the full
 output. An item is written only once the comma or bracket after it has been read, so an
@@ -40,7 +43,7 @@ input is cut short there, what is left of it is written.)
 ## Resources
 
 * Memory use depends on the size of the largest item, not on the size of the input.
-  Values that no pointer selects are checked but not stored.
+  Values that no pointer selects, and with `--keys` all values, are checked but not stored.
 * Neither deeply nested input nor a long pointer can overflow the call stack.
 
 ## Tests

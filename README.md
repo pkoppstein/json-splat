@@ -20,11 +20,14 @@ the whole document into memory; it is much faster than the usual streaming idiom
 
 ## What it does
 
-| Top-level value | Output |
-|---|---|
-| array | each element, one per line |
-| object | each key-value pair as a single-key object per line, or as a pair of lines (the key and its value) if `-k` |
-| scalar (string, number, `true`, `false`, `null`) | nothing: it is checked and skipped; or, with `--scalars`, the scalar itself |
+| Top-level value | By default | With `-k` | With `--keys` |
+|---|---|---|---|
+| array | each element, one per line | the same | nothing |
+| object | each key-value pair as a single-key object, one per line | each key-value pair as two lines: the key, then the value | each key, one per line |
+| scalar (string, number, `true`, `false`, `null`) | nothing: it is checked and skipped | the same | nothing |
+
+With `--scalars`, alone or with `-k`, a scalar is written as itself instead of being skipped.
+`--keys` cannot be used with `-k` or `--scalars`.
 
 Examples:
 
@@ -38,6 +41,15 @@ $ echo '{"a": 1, "b": [2]}' | splat -k
 1
 "b"
 [2]
+
+$ echo '{"a": 1, "b": [2]}' | splat --keys
+"a"
+"b"
+
+$ echo '["x"] 7 {"a": 1}' | splat --scalars
+"x"
+7
+{"a":1}
 ```
 
 * **Lossless.** Items are copied verbatim except that whitespace between tokens 
@@ -59,7 +71,10 @@ splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
 
   -p, --pointer POINTER  splat the values POINTER selects; may be repeated
   -k, --kv               write each object member as two lines: the key, then the value
-      --scalars          splat a scalar as itself instead of skipping it
+      --keys             write only the keys of objects; arrays and scalars produce
+                         nothing. Cannot be used with -k or --scalars
+      --scalars          write a scalar as itself instead of skipping it; may be used
+                         with -k, but not with --keys
   -h, --help             show help
   -V, --version          show the version
 ```
@@ -108,6 +123,33 @@ $ splat -p /features citylots.json      # the same, with -p
   "y"
   "z"
   ```
+
+## Exploring a large document
+
+`--keys` gives an idea of what is in a document, however large its values are, since they are
+checked but not stored. Here are the top-level keys of a 190 MB file, and then the keys of the
+objects in its `features` array, with the number of times each occurs:
+
+```
+$ splat --keys citylots.json
+"type"
+"features"
+
+$ splat --keys /features/- citylots.json | sort | uniq -c
+ 206560 "geometry"
+ 206560 "properties"
+ 206560 "type"
+```
+
+For more detail, the items can be piped to
+[schema.jq](https://gist.github.com/pkoppstein/a5abb4ebef3b0f72a6ed), which infers a
+structural schema from them without having to hold them all in memory:
+
+```
+splat /features citylots.json | jq -n 'include "schema" {search: "."}; schema(inputs)'
+```
+
+This assumes that `schema.jq` is in the current directory.
 
 ## How it works
 
