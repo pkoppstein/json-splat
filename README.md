@@ -1,10 +1,15 @@
 # splat
 
-`splat` writes the top-level items of top-level JSON arrays and
-objects as [JSON Lines](https://jsonlines.org/), one array item 
-per line for arrays, and one or two lines per key-value pair for
-objects, depending on whether the --kv option is specified.
-The program is useful for JSON files too large to load comfortably:
+`splat` writes the top-level items of selected JSON arrays and objects
+within one or more JSON documents as [JSON Lines](https://jsonlines.org/), one array item per line for arrays,
+and one or two lines per key-value pair for objects, depending on
+whether the `--kv` option is specified.  Other options modify this
+behavior.
+
+By default, only the top-level value of each JSON document is selected; in general, values
+to be splatted can be specified using [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901).
+
+The program is useful for JSON files that are too large to load comfortably:
 memory use stays at about one item, however big the input.
 
 ```
@@ -14,8 +19,8 @@ $ echo '[1, {"a": [2, 3]}, "x"]' | splat
 "x"
 ```
 
-In jq terms, `splat` does what `jq -c '.[]'` does for an array, but without reading
-the whole document into memory; it is much faster than the usual streaming idiom
+In [jq](https://jqlang.org/) terms, `splat` applied to a JSON array is essentially equivalent to `jq -c '.[]'` but without reading
+the whole document into memory; it is much faster than jq's streaming idiom:
 `jq -cn --stream 'fromstream(1|truncate_stream(inputs))'`.
 
 ## What it does
@@ -83,8 +88,8 @@ With no FILE, or with `-`, `splat` reads standard input.
 
 ## Selecting what to splat
 
-A [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) selects a value inside each
-input document to splat instead of the top level:
+[JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901) can be used to
+specify which value or values to splat inside each input document:
 
 ```
 $ splat /features citylots.json         # each element of the "features" array
@@ -100,7 +105,8 @@ $ splat -p /features citylots.json      # the same, with -p
   a value inside, or the same as, the other's) are rejected.
 * The token `-`, when applied to an array, iterates over it: each element is selected in
   turn. For an object, `-` is an ordinary key, as in RFC 6901. Each selected value is
-  then splatted by itself. In jq's notation, when `-` is applied to an array:
+  then splatted by itself. The following table shows, in jq's notation, which values are
+  splatted, assuming that each `-` is applied to an array:
 
   | Pointer | Values that are splatted |
   | --- | --- |
@@ -113,8 +119,8 @@ $ splat -p /features citylots.json      # the same, with -p
   RFC 6901 specifies, there is no Unicode normalization: `é` as a single character does
   not match `e` followed by a combining accent.
 * If a key occurs more than once, every occurrence is followed.
-* A pointer that selects nothing produces nothing, and a selected scalar is skipped,
-  as at the top level. With `--scalars`, it is written instead, so nothing is lost if, say,
+* A pointer that selects nothing produces nothing, and a selected scalar is skipped
+  except that with `--scalars`, it is written instead, so nothing is lost if, say,
   `tags` is sometimes an array and sometimes a single string:
 
   ```
@@ -221,7 +227,7 @@ and how conformance is tested.
 
 * [jm and jm.py](https://github.com/pkoppstein/jm), scripts with the same purpose, built on PHP's
   JSON Machine and Python's ijson respectively.
-* jq's `--stream` option.
+* jq's [`--stream` option](https://jqlang.org/manual/#streaming).
 
 ## Acknowledgements
 
