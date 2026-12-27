@@ -59,6 +59,21 @@ fn empty_pointer_for_several_whole_files() {
     assert_eq!(stdout(&o), "{\"a\":[1,2]}\n{\"b\":{\"c\":[3]}}\n{\"a\":[4]}\n");
 }
 
+/// bom.json begins with a byte order mark. One is skipped at the beginning of each input.
+#[test]
+fn byte_order_marks() {
+    let bom = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bom.json")).unwrap();
+    assert!(bom.starts_with(b"\xEF\xBB\xBF"));
+    let o = run(&["/a", "bom.json", "-", "bom.json"], "\u{feff}{\"a\":[5]}");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "4\n5\n4\n");
+    // the input that is being read is named if a second one follows the first
+    let o = run(&["/a", "bom.json", "-"], "\u{feff}\u{feff}{\"a\":[5]}");
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(stdout(&o), "4\n");
+    assert!(stderr(&o).contains("<stdin>: expected a value, found byte 0xef at byte 3"), "{}", stderr(&o));
+}
+
 #[test]
 fn several_files_without_pointer_is_an_error_with_a_hint() {
     let o = run(&["small.json", "other.json"], "");

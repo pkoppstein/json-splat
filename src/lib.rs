@@ -255,6 +255,19 @@ impl<R: Read> Scanner<R> {
         }
     }
 
+    /// Skip a byte order mark. It may appear only at the very beginning of the input.
+    fn skip_bom(&mut self) -> Result<()> {
+        if self.peek()? == Some(0xEF) {
+            for b in *b"\xEF\xBB\xBF" {
+                if self.next()? != b {
+                    self.pos -= 1;
+                    return self.err("invalid byte order mark");
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn skip_ws(&mut self) -> Result<()> {
         while self.fill()? {
             while self.pos < self.len {
@@ -738,6 +751,7 @@ fn advance<'p>(active: &[(&'p Pointer, usize)], matches: impl Fn(&Token) -> bool
 /// * anything else (a scalar): the scalar itself if [`Options::scalars`] is set; otherwise
 ///   it is checked and skipped.
 ///
+/// A UTF-8 byte order mark at the beginning of the input is skipped.
 /// Items before a syntax error have already been written when it is reported.
 pub fn splat<R: Read, W: Write>(input: R, output: &mut W, options: impl Into<Options>) -> Result<()> {
     splat_at(input, output, options, &[Pointer::root()])
@@ -762,6 +776,7 @@ pub fn splat_at<R: Read, W: Write>(
         skip: Out::new(false),
     };
     let active: Vec<(&Pointer, usize)> = pointers.iter().map(|p| (p, 0)).collect();
+    sp.s.skip_bom()?;
     loop {
         sp.s.skip_ws()?;
         let Some(first) = sp.s.peek()? else {
@@ -855,6 +870,21 @@ mod tests {
         let n = 200_000;
         let doc = format!("{}[1]{}", "[".repeat(n), "]".repeat(n));
         assert_eq!(at(&doc, &[&"/0".repeat(n)]), "1\n");
+    }
+
+    #[test]
+    fn byte_order_mark() {
+        assert_eq!(ok("\u{feff}[1] [2]"), "1\n2\n");
+        assert_eq!(ok("\u{feff}"), "");
+        // it counts towards offsets, and is not allowed anywhere else
+        for (bad, error) in [
+            ("\u{feff}[x]", "expected a value, found 'x' at byte 4"),
+            ("\u{feff}\u{feff}[1]", "expected a value, found byte 0xef at byte 3"),
+            (" \u{feff}[1]", "expected a value, found byte 0xef at byte 1"),
+            ("\u{fec0}[1]", "invalid byte order mark at byte 2"), // EF BB 80
+        ] {
+            assert_eq!(run(bad, ObjectMode::Singleton).unwrap_err(), error, "{bad:?}");
+        }
     }
 
     #[test]

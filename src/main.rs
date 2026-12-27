@@ -76,6 +76,7 @@ fn main() -> ExitCode {
     let me = args
         .next()
         .map(|p| Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
+        .map(|f| f.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(&f).to_string()) // .exe on Windows
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "splat".into());
     let usage_error = |msg: String| {

@@ -92,7 +92,8 @@ splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
 ```
 
 With no FILE, or with `-`, `splat` reads standard input. Arguments after `--` are not taken
-as options, so `splat -- -k` reads a file named `-k`.
+as options, so `splat -- -k` reads a file named `-k`. A UTF-8 byte order mark at the beginning
+of a file or of standard input is skipped.
 
 ### Exit status
 
