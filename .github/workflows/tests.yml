@@ -1,0 +1,19 @@
+# Runs the tests on GitHub's computers, on three systems, whenever something is pushed.
+# The results are under the "Actions" tab of the repository's page.
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false # if the tests fail on one system, still finish the others
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test --release
