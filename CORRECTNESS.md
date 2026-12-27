@@ -18,13 +18,15 @@ whitespace between tokens; whitespace inside strings is always kept.
    else; an array produces nothing.
 3. **Order.** Lines are in the order of the source. In particular, an object's keys are
    never sorted or merged.
-4. **Validity.** Each line is one complete JSON value.
+4. **Validity.** Each line is one complete JSON value. For an object, it is an object with
+   a single member or, with `-k` or `--keys`, a key or a value.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
 6. **Pointers.** The output for a pointer is what `splat` would produce for each selected
    value by itself, in the order of the source, even if several pointers are given.
 
-Except for `--keys`, which the first does not cover, the second, third and fourth follow
-from the first.
+Except for `--keys`, which the first does not cover, the second and third follow from the
+first and fourth together. The first is not enough by itself: the lines `[],[null` and `""]`
+reconstruct `[[],[null,""]]`, but neither is valid JSON.
 
 If the input is cut short, the lines already written are a correct beginning of the full
 output. An item is written only once the comma or bracket after it has been read, so an

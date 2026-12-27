@@ -94,32 +94,40 @@ fn lines(text: &str, mode: ObjectMode) -> Vec<String> {
     out.split_terminator('\n').map(str::to_string).collect()
 }
 
-/// Reconstruction, and the count that goes with it. Order, losslessness and validity follow.
+/// Each line is exactly the item it should be, which covers count, order, losslessness and
+/// validity; and the lines together reconstruct the source. Reconstruction alone would not
+/// be enough: `[],[null` and `""]` reconstruct `[[],[null,""]]`, but neither is valid.
 #[test]
-fn output_reconstructs_the_source() {
+fn lines_are_the_items_and_reconstruct_the_source() {
     let mut rng = Rng(1);
     for _ in 0..DOCUMENTS {
         let v = rng.array(0);
         let Array(items) = &v else { unreachable!() };
-        let got = lines(&spaced(&v, &mut rng), ObjectMode::Singleton);
-        assert_eq!(got.len(), items.len());
+        let text = spaced(&v, &mut rng);
+        let expected: Vec<String> = items.iter().map(compact).collect();
+        let got = lines(&text, ObjectMode::Singleton);
+        assert_eq!(got, expected);
         assert_eq!(format!("[{}]", got.join(",")), compact(&v));
+        assert_eq!(lines(&text, ObjectMode::KeyValue), expected);
+        assert!(lines(&text, ObjectMode::Keys).is_empty());
 
         let v = rng.object(0);
         let Object(members) = &v else { unreachable!() };
         let text = spaced(&v, &mut rng);
+        let expected: Vec<String> = members.iter().map(|(k, x)| format!("{{{k}:{}}}", compact(x))).collect();
         let got = lines(&text, ObjectMode::Singleton);
-        assert_eq!(got.len(), members.len());
-        let inner: Vec<&str> =
-            got.iter().map(|l| l.strip_prefix('{').unwrap().strip_suffix('}').unwrap()).collect();
+        assert_eq!(got, expected);
+        let inner: Vec<&str> = got.iter().map(|l| &l[1..l.len() - 1]).collect();
         assert_eq!(format!("{{{}}}", inner.join(",")), compact(&v));
 
+        let expected: Vec<String> = members.iter().flat_map(|(k, x)| [k.to_string(), compact(x)]).collect();
         let got = lines(&text, ObjectMode::KeyValue);
-        assert_eq!(got.len(), 2 * members.len());
-        let keys: Vec<&String> = got.iter().step_by(2).collect();
-        assert_eq!(lines(&text, ObjectMode::Keys).iter().collect::<Vec<_>>(), keys);
+        assert_eq!(got, expected);
         let pairs: Vec<String> = got.chunks(2).map(|kv| format!("{}:{}", kv[0], kv[1])).collect();
         assert_eq!(format!("{{{}}}", pairs.join(",")), compact(&v));
+
+        let keys: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+        assert_eq!(lines(&text, ObjectMode::Keys), keys);
     }
 }
 
