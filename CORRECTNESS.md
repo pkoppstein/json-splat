@@ -5,8 +5,13 @@ and how conformance has been, and continues to be, tested.
 
 ## Invariants
 
-These hold whenever `splat` exits with status 0. "Minus whitespace" means without the
-whitespace between tokens; whitespace inside strings is always kept.
+These hold whenever `splat` exits with status 0, with one exception: if the program reading
+the output stops early, as in `splat huge.json | head`, then `splat` stops too, and also
+exits with status 0. In that case only a beginning of the full output has been delivered,
+possibly ending within a line, and the rest of the input may not have been checked.
+
+"Minus whitespace" means without the whitespace between tokens; whitespace inside strings
+is always kept.
 
 1. **Reconstruction.** For an array, `[`, the output lines joined by `,`, and `]` together
    are the source, byte for byte, minus whitespace. The same is true of an object if the
@@ -44,8 +49,15 @@ input is cut short there, what is left of it is written.)
 
 ## Resources
 
-* Memory use depends on the size of the largest item, not on the size of the input.
+* Memory use depends mainly on the size of the largest item, not on the size of the input.
   Values that no pointer selects, and with `--keys` all values, are checked but not stored.
+* Some more memory is needed to keep track of
+  * nesting: a byte or two for each array or object that is open at one time, even within a
+    value that is not written. For example, 20 million levels took 22 MB;
+  * keys: where a pointer leads into an object, each of its keys is held in memory, one at a
+    time, both as written and decoded;
+  * pointers: the pointers themselves, and how far each has been followed. This depends on
+    the pointers, not on the input.
 * Neither deeply nested input nor a long pointer can overflow the call stack.
 
 ## Tests

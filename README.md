@@ -91,7 +91,16 @@ splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
   -V, --version          show the version
 ```
 
-With no FILE, or with `-`, `splat` reads standard input.
+With no FILE, or with `-`, `splat` reads standard input. Arguments after `--` are not taken
+as options, so `splat -- -k` reads a file named `-k`.
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | success, even if there is no output. This includes stopping early because the program reading the output has done so, as in `splat huge.json \| head` |
+| 1 | a syntax error in the input, or an error in reading the input or writing the output |
+| 2 | an error in the command line, such as an unknown option or an invalid pointer; no input is read |
 
 ## Selecting what to splat
 
@@ -126,8 +135,14 @@ $ splat -p /features citylots.json      # the same, with -p
   RFC 6901 specifies, there is no Unicode normalization: `é` as a single character does
   not match `e` followed by a combining accent.
 * If a key occurs more than once, every occurrence is followed.
-* A pointer that selects nothing produces nothing, and a selected scalar is skipped
-  except that with `--scalars`, it is written instead, so nothing is lost if, say,
+* Array indices count from 0 and have no leading zeros, so `/0` selects the first element of
+  an array, but `/01` selects nothing. For an object, `01` is an ordinary key.
+* It is not an error if a pointer selects nothing, whether because a key or an index is
+  missing, or because a value is of another type: for example, when `/a` is applied to an
+  array, or `/a/b` to `{"a": 5}`. There is then no output for that pointer, and the exit
+  status is still 0.
+* A selected scalar is skipped except that with `--scalars`, it is written instead, so
+  nothing is lost if, say,
   `tags` is sometimes an array and sometimes a single string:
 
   ```
