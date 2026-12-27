@@ -214,6 +214,9 @@ And on `citylots.json`[^citylots] (a 189.8 MB GeoJSON object whose `features` ar
 
 Peak memory is that of the largest process in the pipeline.
 
+On Linux, `splat` was able to process a 900 MB array when confined to 4 MB of memory
+(`ulimit -v 4000`), including the memory for the program itself.
+
 [jm and jm.py](https://github.com/pkoppstein/jm) were run with PHP 8.3 and JSON Machine 1.2.8,
 and with Python 3.13 and ijson 3.6.0, respectively.
 

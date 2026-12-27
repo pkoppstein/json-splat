@@ -62,13 +62,19 @@ input is cut short there, what is left of it is written.)
 
 ## Tests
 
-`cargo test --release` runs them all.
+`cargo test --release` runs them all except the stress tests. Those take about half a minute,
+and run only on request:
+
+```
+cargo test --release --test stress -- --ignored
+```
 
 | File | What it tests |
 |---|---|
 | `tests/splat.test` | the command, case by case, in a format modelled on jq's `tests/jq.test`: arguments, one line of input, and the expected output, with `%%FAIL` marking cases that must fail |
 | `tests/invariants.rs` | the invariants above, on thousands of generated documents; also that it makes no difference how the input is delivered or where the end of the input buffer falls |
 | `tests/cli.rs` | the command with files, pipes and unusual arguments; its data is in `tests/data/` |
+| `tests/stress.rs` | the claims under "Resources", with enormous inputs, very deep nesting and very long pointers. The input is generated as it is read, and each case runs in a sandbox: a memory allocator that enforces a limit, which is 100 KB unless an item, the nesting or the pointer is itself enormous |
 | `src/lib.rs` | the parts: scanning, pointers, error positions, stack use |
 
 [COVERAGE.md](COVERAGE.md) shows which combinations of options, kinds of pointer and types
@@ -77,8 +83,8 @@ of value the cases in `tests/splat.test` cover.
 ## Testing the tests
 
 The tests themselves have been checked by *mutation testing*: a small bug is planted in the
-program, such as `<` changed to `<=`, and all the tests are run. If none of them fails, the
-tests have a gap. This is repeated with many different bugs, one at a time.
+program, such as `<` changed to `<=`, and all but the stress tests are run. If none of them
+fails, the tests have a gap. This is repeated with many different bugs, one at a time.
 
 A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
