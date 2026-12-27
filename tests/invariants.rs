@@ -2,6 +2,7 @@
 //! The generator is seeded, so every run tests the same documents.
 
 use json_splat::{splat, splat_at, ObjectMode, Options, Pointer};
+use std::io;
 
 const DOCUMENTS: u64 = 5_000;
 
@@ -228,4 +229,51 @@ fn scalars() {
             assert!(expected.as_bytes().starts_with(&out));
         }
     }
+}
+
+/// Delivers `data` a few bytes at a time, with interruptions, as a pipe or terminal might.
+struct Pieces<'a> {
+    data: &'a [u8],
+    rng: Rng,
+}
+impl io::Read for Pieces<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.rng.below(4) == 0 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = (1 + self.rng.below(3)).min(self.data.len()).min(buf.len());
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+/// It makes no difference how the input is delivered.
+#[test]
+fn delivery_does_not_matter() {
+    let mut rng = Rng(6);
+    for seed in 0..DOCUMENTS {
+        let v = rng.value(0);
+        let text = spaced(&v, &mut rng);
+        let mut out = Vec::new();
+        splat(Pieces { data: text.as_bytes(), rng: Rng(seed) }, &mut out, ObjectMode::Singleton).unwrap();
+        let got: Vec<String> =
+            String::from_utf8(out).unwrap().split_terminator('\n').map(str::to_string).collect();
+        assert_eq!(got, lines(&text, ObjectMode::Singleton), "{text}");
+    }
+}
+
+/// It makes no difference where the end of splat's input buffer (64 KiB) falls.
+#[test]
+fn buffer_boundaries_do_not_matter() {
+    let item = r#"{ "a\u00e9\n" : [ -1.50e+10 , true , "x  y" ] }"#;
+    let expected = r#"{"a\u00e9\n":[-1.50e+10,true,"x  y"]}"#;
+    let count = 3 * 65_536 / item.len();
+    let items = vec![item; count].join(",");
+    for shift in 0..=item.len() {
+        let got = lines(&format!("{}[{items}]", " ".repeat(shift)), ObjectMode::Singleton);
+        assert_eq!(got, vec![expected; count], "shifted by {shift}");
+    }
+    let long = format!("\"{}\"", "x".repeat(200_000));
+    assert_eq!(lines(&format!("[{long}, {long}]"), ObjectMode::Singleton), [&*long, &*long]);
 }

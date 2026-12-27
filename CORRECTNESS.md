@@ -67,9 +67,45 @@ input is cut short there, what is left of it is written.)
 | File | What it tests |
 |---|---|
 | `tests/splat.test` | the command, case by case, in a format modelled on jq's `tests/jq.test`: arguments, one line of input, and the expected output, with `%%FAIL` marking cases that must fail |
-| `tests/invariants.rs` | the invariants above, on thousands of generated documents |
+| `tests/invariants.rs` | the invariants above, on thousands of generated documents; also that it makes no difference how the input is delivered or where the end of the input buffer falls |
 | `tests/cli.rs` | the command with files, pipes and unusual arguments; its data is in `tests/data/` |
 | `src/lib.rs` | the parts: scanning, pointers, error positions, stack use |
 
 [COVERAGE.md](COVERAGE.md) shows which combinations of options, kinds of pointer and types
 of value the cases in `tests/splat.test` cover.
+
+## Testing the tests
+
+The tests themselves have been checked by *mutation testing*: a small bug is planted in the
+program, such as `<` changed to `<=`, and all the tests are run. If none of them fails, the
+tests have a gap. This is repeated with many different bugs, one at a time.
+
+A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
+[cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
+and the source code of version 0.4.0:
+
+| Planted bugs | Number |
+|---|---:|
+| Caught because a test failed | 238 |
+| Caught because the tests did not finish in time | 25 |
+| Not caught | 2 |
+| Rejected by the compiler | 7 |
+| **Total** | **272** |
+
+The two that were not caught do not change what `splat` does. Each disables a check that
+another part of the program makes unnecessary:
+
+* In `Pointer::parse`, that an array index consists only of digits. The conversion to a
+  number, which follows, rejects anything else.
+* In `decode_string`, that `\u` is followed by four more characters. The scanner has
+  already rejected any string in which it is not.
+
+These bugs are simple ones, so the results say more about gaps in the tests than about the
+correctness of the program. To repeat the check (about 8 minutes with two processors):
+
+```
+cargo install cargo-mutants --locked
+cargo mutants -j2 --timeout 25 -o /tmp
+```
+
+The details are then in `/tmp/mutants.out`.

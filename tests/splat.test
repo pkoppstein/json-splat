@@ -432,7 +432,7 @@ truefalse
 
 # a key may be written as a pair of surrogates
 ["/🦀", "-"]
-{"\ud83d\ude00": [1], "\ud83e\udd80": [2], "🦀": [3]}
+{"\ud83d\ude00": [1], "\ud83e\udd80": [2], "🦀": [3], "\ud83exxdd80": [4]}
 2
 3
 

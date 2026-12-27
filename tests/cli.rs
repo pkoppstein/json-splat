@@ -65,6 +65,10 @@ fn several_files_without_pointer_is_an_error_with_a_hint() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(stdout(&o), "");
     assert!(stderr(&o).contains("splat '' FILE"), "{}", stderr(&o));
+    // but the hint would be wrong for a pointer given with -p
+    let o = run(&["-p", "small.json", "other.json"], "");
+    assert_eq!(o.status.code(), Some(2));
+    assert!(!stderr(&o).contains("splat '' FILE"), "{}", stderr(&o));
 }
 
 #[test]
@@ -186,4 +190,39 @@ fn output_errors_do_not_blame_the_input() {
     let o = child.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).starts_with("splat: error writing output: "), "{}", stderr(&o));
+}
+
+/// If only part of the output can be written, that is an error, even if it is discovered
+/// only when the last of the output is flushed.
+#[cfg(unix)]
+#[test]
+fn incomplete_output_is_an_error() {
+    // 1200 bytes of output, to a file that may hold only 1 or 2 blocks (of 512 or 1024 bytes)
+    let input = format!("[{}]", ["1234567"; 150].join(","));
+    let path = std::env::temp_dir().join(format!("splat-test-{}", std::process::id()));
+    for blocks in ["1", "2"] {
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f $1; exec \"$0\" > \"$2\"", SPLAT, blocks])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let o = child.wait_with_output().unwrap();
+        let written = std::fs::metadata(&path).unwrap().len();
+        std::fs::remove_file(&path).unwrap();
+        if written < 1200 {
+            assert_eq!(o.status.code(), Some(1), "{written} bytes written");
+            assert!(stderr(&o).starts_with("splat: error writing output: "), "{}", stderr(&o));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn messages_use_the_name_splat_was_run_under() {
+    use std::os::unix::process::CommandExt;
+    let o = Command::new(SPLAT).arg0("some/folder/other-name").arg("--bad").output().unwrap();
+    assert!(stderr(&o).starts_with("other-name: unknown option"), "{}", stderr(&o));
 }
