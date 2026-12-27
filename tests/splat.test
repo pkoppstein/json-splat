@@ -298,45 +298,45 @@ null
 1
 2
 
-%%FAIL 1 expected ',' or ']'
+%%FAIL 1 expected ',' or ']', found '2' at byte 3
 []
 [1 2]
 
 # a leading zero ends the number "0"; the "1" after it is then out of place
-%%FAIL 1 expected ',' or ']', found '1'
+%%FAIL 1 expected ',' or ']', found '1' at byte 2
 []
 [01]
 
 # top-level numbers and literals must not run together
-%%FAIL 1 found 'f' at byte 4
+%%FAIL 1 expected whitespace after a top-level value, found 'f' at byte 4
 []
 truefalse
 
-%%FAIL 1 found '1' at byte 1
+%%FAIL 1 expected whitespace after a top-level value, found '1' at byte 1
 []
 01
 
-%%FAIL 1 found 't' at byte 4
+%%FAIL 1 expected whitespace after a top-level value, found 't' at byte 4
 []
 [7]1true
 7
 
-%%FAIL 1 unescaped control character
+%%FAIL 1 unescaped control character byte 0x09 at byte 11
 ["/a", "-"]
 {"a": ["tab	here"]}
 
 # a syntax error in a part that no pointer selects is still an error
-%%FAIL 1 expected a value
+%%FAIL 1 expected a value, found ']' at byte 9
 ["/b", "-"]
 {"a": [1,], "b": [2]}
 
-%%FAIL 1 unexpected end of input
+%%FAIL 1 unexpected end of input at byte 7
 []
 [1, [2
 1
 
 # the last number may be incomplete, so it is not written
-%%FAIL 1 unexpected end of input
+%%FAIL 1 unexpected end of input at byte 7
 []
 [1, 23
 1
@@ -499,13 +499,13 @@ null
 {"a~": [1]}
 
 # the input is checked to the end, even after the selected value
-%%FAIL 1 invalid literal
+%%FAIL 1 invalid literal at byte 19
 ["/a", "-"]
 {"a": [1], "b": [trap]}
 1
 
 # the input is cut short inside the selected value
-%%FAIL 1 unexpected end of input
+%%FAIL 1 unexpected end of input at byte 13
 ["/a", "-"]
 {"a": [1, 23
 1
@@ -561,16 +561,16 @@ false
 {"a": 1}
 
 # an incomplete or invalid scalar is not written
-%%FAIL 1 unexpected end of input
+%%FAIL 1 unexpected end of input at byte 9
 ["--scalars", "/a", "-"]
 {"a": 12
 
-%%FAIL 1 expected ',' or ']'
+%%FAIL 1 expected ',' or ']', found '3' at byte 6
 ["--scalars", "/-", "-"]
 [1, 2 3]
 1
 
-%%FAIL 1 expected whitespace after a top-level value
+%%FAIL 1 expected whitespace after a top-level value, found '1' at byte 3
 ["--scalars"]
 5 01
 5
@@ -607,17 +607,17 @@ null
 "c"
 
 # values are still checked
-%%FAIL 1 expected a value
+%%FAIL 1 expected a value, found ']' at byte 18
 ["--keys"]
 {"a": 1, "b": [2, ], "c": 3}
 "a"
 
-%%FAIL 1 expected a value
+%%FAIL 1 expected a value, found ']' at byte 13
 ["--keys"]
 {"a": 1} [2, ]
 "a"
 
-%%FAIL 1 unexpected end of input
+%%FAIL 1 unexpected end of input at byte 16
 ["--keys"]
 {"a": 1, "b": 2
 "a"
@@ -633,6 +633,274 @@ null
 %%FAIL 2 --keys cannot be used with --scalars
 ["--scalars", "--keys"]
 null
+
+# ---- one pointer, five output modes ----
+
+# Only the selected values are splatted. The object inside the selected array
+# stays whole. The keys "a" and "\u0061" keep their original spellings.
+["-p", "/v/-"]
+{"v":[0,[1,{"x":2,"y":3}],{"a":4,"\u0061":[5]},false],"w":[6]}
+1
+{"x":2,"y":3}
+{"a":4}
+{"\u0061":[5]}
+
+["-p", "/v/-", "-k"]
+{"v":[0,[1,{"x":2,"y":3}],{"a":4,"\u0061":[5]},false],"w":[6]}
+1
+{"x":2,"y":3}
+"a"
+4
+"\u0061"
+[5]
+
+["--keys", "--pointer=/v/-"]
+{"v":[0,[1,{"x":2,"y":3}],{"a":4,"\u0061":[5]},false],"w":[6]}
+"a"
+"\u0061"
+
+["--pointer", "/v/-", "--scalars"]
+{"v":[0,[1,{"x":2,"y":3}],{"a":4,"\u0061":[5]},false],"w":[6]}
+0
+1
+{"x":2,"y":3}
+{"a":4}
+{"\u0061":[5]}
+false
+
+["--kv", "--scalars", "-p", "/v/-"]
+{"v":[0,[1,{"x":2,"y":3}],{"a":4,"\u0061":[5]},false],"w":[6]}
+0
+1
+{"x":2,"y":3}
+"a"
+4
+"\u0061"
+[5]
+false
+
+# ---- -k with and without --scalars ----
+
+# A scalar at the root is skipped by -k, but the same scalar in an array is kept.
+["-k"]
+null [null,{"x":1,"y":2}] {"a":null} false
+null
+{"x":1,"y":2}
+"a"
+null
+
+# An explicit empty pointer selects each whole document.
+["--scalars", "-k", "--pointer="]
+null [null,{"x":1,"y":2}] {"a":null} false
+null
+null
+{"x":1,"y":2}
+"a"
+null
+false
+
+# A repeated key along the path may select values of different types.
+["-k", "/p", "-"]
+{"p":"x","\u0070":[-0],"p":{"n":1.00E+3},"p":null}
+-0
+"n"
+1.00E+3
+
+["-k", "--scalars", "/p", "-"]
+{"p":"x","\u0070":[-0],"p":{"n":1.00E+3},"p":null}
+"x"
+-0
+"n"
+1.00E+3
+null
+
+# ---- pointer interactions ----
+
+# Merging identical pointers must not merge duplicate keys in the document.
+["-p", "/a", "--pointer=/b", "--pointer", "/a"]
+{"a":[1],"b":[2],"\u0061":[3]}
+1
+2
+3
+
+# A slash within a token and a slash between tokens select different values.
+["-p", "/a/b", "-p", "/a~1b"]
+{"a/b":[1],"a":{"b":[2]}}
+1
+2
+
+# 01 is not an index, so it cannot overlap the wildcard. Both are object keys.
+["-p", "/-", "-p", "/01"]
+{"01":[1],"-":[2]} [[3],[4]]
+1
+2
+3
+4
+
+# Compare whole tokens, even when one index is a prefix of another.
+["--scalars", "-p", "/10", "-p", "/1"]
+[0,1,2,3,4,5,6,7,8,9,10]
+1
+10
+
+# The paths can overlap in an array even though this input is an object.
+%%FAIL 2 overlap
+["-p", "/0/x", "-p", "/-"]
+{"0":{"x":[1]},"-":[2]}
+
+# Check a later pointer before processing any input.
+%%FAIL 2 '~' must be followed by 0 or 1
+["--scalars", "-p", "/a", "--pointer=/b~2"]
+{"a":1}
+
+# ---- boundaries between documents ----
+
+# No whitespace is needed on either side of a string, an array or an object.
+["--scalars"]
+1[2]{}[]"a""b"true{"c":3}null"x"false
+1
+2
+"a"
+"b"
+true
+{"c":3}
+null
+"x"
+false
+
+["--scalars"]
+12 1 2
+12
+1
+2
+
+# Even when the next byte is invalid, it matters whether it could run
+# together with the preceding number or literal.
+%%FAIL 1 expected whitespace after a top-level value, found 'x' at byte 1
+["--scalars"]
+1x
+
+%%FAIL 1 expected a value, found '?' at byte 1
+["--scalars"]
+1?
+1
+
+%%FAIL 1 expected whitespace after a top-level value, found '-' at byte 1
+["--scalars"]
+1-2
+
+%%FAIL 1 expected whitespace after a top-level value, found '+' at byte 4
+["--scalars"]
+true+1
+
+%%FAIL 1 expected whitespace after a top-level value, found '.' at byte 4
+["--scalars"]
+null.
+
+%%FAIL 1 expected whitespace after a top-level value, found '0' at byte 5
+["--scalars"]
+false0
+
+# ---- validation across selections ----
+
+# Offsets count UTF-8 bytes, even after a complete document.
+%%FAIL 1 expected a value, found 'x' at byte 10
+["-k"]
+{"é":1} [x]
+"é"
+1
+
+# A malformed number in an array still matters when only keys are requested.
+%%FAIL 1 invalid number: no digits in exponent at byte 21
+["--keys", "-p", "/b", "-p", "/a"]
+{"a":{"x":1},"b":[1e+]}
+"x"
+
+# With no matches the whole document must still be checked.
+%%FAIL 1 invalid \u escape at byte 10
+["--keys", "/missing", "-"]
+{"x":"\u12GX"}
+
+# A discarded scalar is still checked.
+%%FAIL 1 invalid literal at byte 13
+["-k", "-p", "/-"]
+[{"ok":1},truX,{"later":2}]
+"ok"
+1
+
+# Stop at the first error, even when it is between two selected values.
+%%FAIL 1 invalid escape \q at byte 24
+["--scalars", "-k", "-p", "/last", "-p", "/first"]
+{"first":false,"skip":"\q","last":{"x":1}}
+false
+
+# Missing colon after a key on the path to a selected value.
+%%FAIL 1 expected ':', found '[' at byte 10
+["-p", "/a/x"]
+{"a":{"x" [1]}}
+
+# A comma in a string is data. A trailing comma in a selected array is an error.
+%%FAIL 1 expected a value, found ']' at byte 20
+["-p", "/b", "-p", "/a"]
+{"a":["a,b"],"b":[2,]}
+"a,b"
+2
+
+# A lone minus sign outside the selected object is an invalid number.
+%%FAIL 1 invalid number at byte 22
+["-k", "/a", "-"]
+{"a":{"k":1},"other":-}
+"k"
+1
+
+# The second document changes the type of the selected value.
+%%FAIL 1 expected ',' or ']', found '}' at byte 22
+["-k", "-p", "/b", "-p", "/a"]
+{"a":{"x":0}}{"b":[1,2}}
+"x"
+0
+1
+
+# A missing comma in an object prevents traversal to another match.
+%%FAIL 1 expected ',' or '}', found '"' at byte 13
+["--keys", "--pointer=/p"]
+{"p":{"x":0} "p":{"y":1}}
+"x"
+
+# A number can have a fractional part only if a digit follows the point.
+%%FAIL 1 invalid number: no digits after '.' at byte 16
+["--scalars", "-p", "/b", "-p", "/a"]
+{"a":null,"b":1.}
+null
+
+# Keep a complete pair from the previous document, but withhold the joined number.
+%%FAIL 1 expected whitespace after a top-level value, found 't' at byte 8
+["-k", "--scalars"]
+{"n":2}3true
+"n"
+2
+
+# A string cannot run across the newline supplied by the test runner.
+%%FAIL 1 unescaped control character byte 0x0a at byte 11
+["-k", "--scalars", "/-", "-"]
+[true,"oops
+true
+
+# A wildcard traverses the array even if a later element has no matching key.
+%%FAIL 1 expected ',' or '}', found ']' at byte 25
+["--kv", "--scalars", "--pointer=/-/v"]
+[{"v":-0},{"other":{"x":1]}]
+-0
+
+# ---- command-line errors ----
+
+%%FAIL 2 needs a POINTER
+["--pointer"]
+[1]
+
+%%FAIL 2 --keys cannot be used with --scalars
+["--keys", "-p", "/a", "--scalars"]
+{"a":{"x":1}}
 
 # Context-dependent tests:
 
@@ -653,3 +921,67 @@ ignored
 1
 "tags"
 ["x","y"]
+
+# ---- several pointers across files and standard input ----
+
+# The same pointers apply to each file. The two selected values change
+# type and swap order on standard input. The last file has no b.
+["-p", "/b", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"b":false,"a":{"x":5}}
+1
+2
+{"c":[3]}
+{"x":5}
+4
+
+["-k", "-p", "/b", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"b":false,"a":{"x":5}}
+1
+2
+"c"
+[3]
+"x"
+5
+4
+
+["--keys", "-p", "/b", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"b":false,"a":{"x":5}}
+"c"
+"x"
+
+["--scalars", "-p", "/b", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"b":false,"a":{"x":5}}
+1
+2
+{"c":[3]}
+false
+{"x":5}
+4
+
+["-k", "--scalars", "-p", "/b", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"b":false,"a":{"x":5}}
+1
+2
+"c"
+[3]
+false
+"x"
+5
+4
+
+# ---- file arguments and errors ----
+
+# The empty positional pointer applies to both files after --.
+["--keys", "--", "", "tests/data/small.json", "tests/data/other.json"]
+ignored
+"a"
+"b"
+"a"
+
+# The offset starts over on standard input. The last file is never reached.
+%%FAIL 1 expected a value, found 'x' at byte 9
+["--scalars", "-p", "/a", "tests/data/small.json", "-", "tests/data/other.json"]
+{"a":3} [x]
+1
+2
+3

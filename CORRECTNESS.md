@@ -70,3 +70,6 @@ input is cut short there, what is left of it is written.)
 | `tests/invariants.rs` | the invariants above, on thousands of generated documents |
 | `tests/cli.rs` | the command with files, pipes and unusual arguments; its data is in `tests/data/` |
 | `src/lib.rs` | the parts: scanning, pointers, error positions, stack use |
+
+[COVERAGE.md](COVERAGE.md) shows which combinations of options, kinds of pointer and types
+of value the cases in `tests/splat.test` cover.
