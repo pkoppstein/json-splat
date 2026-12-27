@@ -103,6 +103,7 @@ fn pretty_printed_input() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "{\"id\":1,\"tags\":[\"x\",\"y\"]}\n{\"id\":2}\n");
     let o = run(&["/-/tags", "-"], "[\n {\"tags\": [ 1,\n 2 ]}\n]\n");
+    assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "1\n2\n");
 }
 
@@ -117,8 +118,10 @@ fn version_and_help() {
 }
 
 #[test]
-fn closed_pipe_ends_quietly() {
-    // like `splat big.json | head -1`: the reader goes away after one line
+fn closed_pipe_ends_early_and_quietly() {
+    // Like `splat big.json | head -1`: the reader goes away after one line. The input is
+    // about 15 MB, far more than pipes and buffers hold, so if splat stops reading early,
+    // the thread that writes the input finds its pipe closed.
     let mut child = Command::new(SPLAT)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -130,19 +133,20 @@ fn closed_pipe_ends_quietly() {
         let _ = stdin.write_all(b"[");
         for i in 0..2_000_000 {
             if stdin.write_all(format!("{i},").as_bytes()).is_err() {
-                return; // splat has exited
+                return true; // splat has exited
             }
         }
-        let _ = stdin.write_all(b"0]");
+        stdin.write_all(b"0]").is_err()
     });
     let mut first = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
     assert_eq!(first, "0\n");
     // the reader has been dropped here, closing the pipe
     let out = child.wait_with_output().unwrap();
-    writer.join().unwrap();
+    let stopped_early = writer.join().unwrap();
     assert!(out.status.success(), "status {:?}", out.status);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert!(stopped_early, "splat read all of its input");
 }
 
 #[cfg(unix)]

@@ -51,14 +51,28 @@ fn parse_args(text: &str) -> Result<Vec<String>, String> {
                 match chars.next().ok_or("unterminated string")? {
                     '"' => break,
                     '\\' => match chars.next().ok_or("unterminated escape")? {
+                        c @ ('"' | '\\' | '/') => s.push(c),
+                        'b' => s.push('\u{8}'),
+                        'f' => s.push('\u{c}'),
                         'n' => s.push('\n'),
+                        'r' => s.push('\r'),
                         't' => s.push('\t'),
                         'u' => {
-                            let hex: String = (0..4).filter_map(|_| chars.next()).collect();
-                            let cp = u32::from_str_radix(&hex, 16).map_err(|_| "bad \\u escape")?;
-                            s.push(char::from_u32(cp).ok_or("bad \\u escape")?);
+                            let mut cp = hex4(&mut chars)?;
+                            if (0xD800..0xDC00).contains(&cp) {
+                                // the first half of a surrogate pair
+                                if (chars.next(), chars.next()) != (Some('\\'), Some('u')) {
+                                    return Err("unpaired surrogate".into());
+                                }
+                                let low = hex4(&mut chars)?;
+                                if !(0xDC00..0xE000).contains(&low) {
+                                    return Err("unpaired surrogate".into());
+                                }
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                            }
+                            s.push(char::from_u32(cp).ok_or("unpaired surrogate")?);
                         }
-                        c => s.push(c), // '"', '\\', '/'
+                        c => return Err(format!("unknown escape \\{c}")),
                     },
                     c => s.push(c),
                 }
@@ -77,6 +91,14 @@ fn parse_args(text: &str) -> Result<Vec<String>, String> {
         return Err("text after ']'".into());
     }
     Ok(out)
+}
+
+/// The value of the four hexadecimal digits after `\u`.
+fn hex4(chars: &mut impl Iterator<Item = char>) -> Result<u32, String> {
+    (0..4).try_fold(0, |n, _| {
+        let digit = chars.next().and_then(|c| c.to_digit(16));
+        Ok(n * 16 + digit.ok_or("\\u needs four hexadecimal digits")?)
+    })
 }
 
 fn parse_cases(text: &str) -> Vec<Case> {
@@ -142,8 +164,12 @@ fn run(c: &Case) -> Vec<String> {
     let status = out.status.code().unwrap_or(-1);
 
     let mut problems = Vec::new();
+    let expected: String = c.output.iter().map(|line| format!("{line}\n")).collect();
     if got != c.output {
         problems.push(format!("expected output: {:?}\n       actual output:   {:?}", c.output, got));
+    } else if out.stdout != expected.as_bytes() {
+        // the same lines, but not the same bytes: e.g. the final newline is missing
+        problems.push(format!("expected output: {expected:?}\n       actual output:   {stdout:?}"));
     }
     let (want, text) = c.fail.as_ref().map_or((0, ""), |(status, text)| (*status, text.as_str()));
     if status != want {

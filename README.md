@@ -60,11 +60,18 @@ $ echo '["x"] 7 {"a": 1}' | splat --scalars
 * **Lossless.** Items are copied verbatim except that whitespace between tokens 
   is removed so that each item fits on one line. Numbers of any size or precision, string
   escapes such as `\u00e9`, and duplicate keys come through unchanged.
-* **Several values.** If the input holds several JSON values in a row (for example JSON
-  Lines, or concatenated JSON), each one is splatted in turn.
+* **Several values.** `splat` processes successive top-level values in order,
+  whether the input is JSON Lines or concatenated JSON, but note that within a file, 
+  two values should be separated with whitespace unless one is a string, object, or array.
+  For example, `1[2]`, `{}[]` and `"a""b"` are valid. `12` is one number,
+  `1 2` is two, and `01`, `1-2` and `truefalse` are errors.
 * **Validation.** The input is checked against the JSON grammar as it is read. On a
   syntax error, `splat` reports the byte offset and exits with status 1; items before the
   error have already been written. Any error ends the run.
+  After scanning a top-level number, boolean, or `null`, `splat` checks
+  the next byte. An ASCII letter, digit, `+`, `-` or `.` at that point causes an error
+  and, if `--scalars` has been specified, the value is withheld.
+  Thus `1x` and `1?` both cause errors, but with `--scalars`, only `1?` produces the line `1`.
 * **Pipes.** `splat huge.json | head` stops quietly when `head` exits.
 
 ## Usage

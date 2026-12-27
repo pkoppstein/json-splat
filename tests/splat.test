@@ -2,7 +2,7 @@
 # To run just these: cargo test --release --test cases
 # Other examples:
 # cargo test --release --test cases -- -v 'several pointers'
-# cargo test --release --test cases -- -v 451
+# cargo test --release --test cases -- -v 460
 
 # Each case is:
 #   [%%FAIL STATUS TEXT]   optional: splat must exit with STATUS, and stderr must contain TEXT
@@ -444,6 +444,15 @@ truefalse
 ["/a", "-"]
 {"\ud83d": [1], "\ud83dx": [2], "\ud83d\n": [3], "\ud83d\u0061": [4], "\ude00": [5], "a": [6]}
 6
+
+# escapes in the ARGS line: a pair of surrogates, and the short ones
+["/\ud83e\udd80", "-"]
+{"🦀": [1]}
+1
+
+["/\b\f\n\r\t\"\\", "-"]
+{"bfnrt": [1], "\u0008\u000c\u000a\u000d\u0009\u0022\u005c": [2]}
+2
 
 # ---- duplicate keys ----
 
