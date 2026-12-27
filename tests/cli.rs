@@ -98,6 +98,14 @@ fn missing_file_names_the_file() {
 }
 
 #[test]
+fn read_errors_name_the_file() {
+    let o = run(&["."], ""); // a folder: it cannot be read as a file
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(stdout(&o), "");
+    assert!(stderr(&o).starts_with("splat: .: "), "{}", stderr(&o));
+}
+
+#[test]
 fn pretty_printed_input() {
     let o = run(&["/features", "pretty.json"], "");
     assert!(o.status.success(), "{}", stderr(&o));
