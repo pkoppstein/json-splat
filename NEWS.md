@@ -2,6 +2,13 @@
 
 What changed in each version of `splat`, newest first.
 
+## 0.4.4 (2026-12-28)
+
+* New option `--verbose` (`-v`): describe on standard error how much was written, and what was
+  not and why, for example if a pointer selected nothing. See
+  [README.md](README.md#verbose-messages).
+* In the library, `splat_report` gives the same information.
+
 ## 0.4.3 (2026-12-28)
 
 * New options that show where each item came from. See

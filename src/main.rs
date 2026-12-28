@@ -2,7 +2,7 @@
 // (C) Copyright 2026 Peter Koppstein
 // pkoppstein@gmail.com with claude.ai
 
-use json_splat::{check_pointers, splat_at, Error, ObjectMode, Options, Pointer};
+use json_splat::{check_pointers, splat_report, Error, ObjectMode, Options, Pointer, Report};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -62,12 +62,48 @@ OPTIONS:
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
       --scalars          write a scalar as itself instead of skipping it
+  -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show this help
   -V, --version          show the version
 
 Only one of -k, --keys, --paths and --array-paths can be used.
 "
     )
+}
+
+/// `n` followed by `noun`, in the plural unless `n` is 1.
+fn count(n: u64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The messages for --verbose about an input that was read to its end without error.
+fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<String> {
+    let mut out = Vec::new();
+    if report.values == 0 {
+        out.push("there are no JSON values in the input".into());
+    }
+    let keys_only = options.mode == ObjectMode::Keys;
+    for (pointer, selected) in pointers.iter().zip(&report.selected) {
+        let name = match pointer.as_str() {
+            "" | "." => "top level",
+            text => text,
+        };
+        if let Some(why) = selected.why_nothing(pointer) {
+            out.push(format!("{name}: selected nothing: {why}"));
+        }
+        if selected.scalars > 0 && !options.scalars {
+            let hint = if keys_only { "" } else { " (use --scalars to write scalars)" };
+            out.push(format!("{name}: {} skipped{hint}", count(selected.scalars, "scalar")));
+        }
+        if selected.arrays > 0 && keys_only {
+            let n = count(selected.arrays, "array");
+            out.push(format!("{name}: {n} skipped (--keys writes only the keys of objects)"));
+        } else if selected.empty > 0 && selected.empty == selected.arrays + selected.objects {
+            out.push(format!("{name}: selected only empty arrays or objects"));
+        }
+    }
+    out.push(format!("{} written", count(report.items, if keys_only { "key" } else { "item" })));
+    out
 }
 
 /// A writer that remembers whether it failed, so that an output error is not
@@ -109,6 +145,7 @@ fn main() -> ExitCode {
     let mut positional: Vec<OsString> = Vec::new();
     let mut pointer_texts: Vec<OsString> = Vec::new();
     let mut only_positional = false;
+    let mut verbose = false;
     while let Some(a) = args.next() {
         let text = a.to_string_lossy();
         if only_positional || a == "-" || !text.starts_with('-') {
@@ -133,6 +170,7 @@ fn main() -> ExitCode {
             "--paths" => modes.push(("--paths", ObjectMode::Paths)),
             "--array-paths" => modes.push(("--array-paths", ObjectMode::ArrayPaths)),
             "--scalars" => options.scalars = true,
+            "-v" | "--verbose" => verbose = true,
             "-h" | "--help" => {
                 print!("{}", usage(&me));
                 return ExitCode::SUCCESS;
@@ -195,11 +233,13 @@ fn main() -> ExitCode {
     let output = Output { inner: stdout.lock(), failed: false };
     let mut out = BufWriter::with_capacity(1 << 16, output);
     for f in &files {
+        let name = if f == "-" { "<stdin>".into() } else { f.to_string_lossy() };
+        let mut report = Report::default();
         let result = if f == "-" {
-            splat_at(io::stdin().lock(), &mut out, options, &pointers)
+            splat_report(io::stdin().lock(), &mut out, options, &pointers, &mut report)
         } else {
             match File::open(f) {
-                Ok(file) => splat_at(file, &mut out, options, &pointers),
+                Ok(file) => splat_report(file, &mut out, options, &pointers, &mut report),
                 Err(e) => Err(Error::Io(e)),
             }
         };
@@ -211,15 +251,26 @@ fn main() -> ExitCode {
                 _ => io::Error::other("unknown error"),
             };
             if e.kind() == io::ErrorKind::BrokenPipe {
-                return ExitCode::SUCCESS; // e.g. `splat big.json | head`
+                // e.g. `splat big.json | head`
+                if verbose {
+                    eprintln!("{me}: {name}: stopped early, because the output is no longer being read");
+                }
+                return ExitCode::SUCCESS;
             }
             eprintln!("{me}: error writing output: {e}");
             return ExitCode::from(1);
         }
         if let Err(e) = result {
-            let name = if f == "-" { "<stdin>".into() } else { f.to_string_lossy() };
             eprintln!("{me}: {name}: {e}");
+            if verbose && report.values > 0 {
+                eprintln!("{me}: {name}: {} written before the error", count(report.items, "item"));
+            }
             return ExitCode::from(1);
+        }
+        if verbose {
+            for message in messages(&report, options, &pointers) {
+                eprintln!("{me}: {name}: {message}");
+            }
         }
     }
     ExitCode::SUCCESS

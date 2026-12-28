@@ -38,6 +38,8 @@ is always kept.
    `--paths`, it is a jq path that `splat` accepts as a pointer, and it selects the value on
    the same line. If a key is repeated in an object, its path selects all of its values.
 
+`--verbose` adds messages to standard error, and makes no other difference.
+
 Except for `--keys`, which the first does not cover, the second and third follow from the
 first and fourth together. The first is not enough by itself: the lines `[],[null` and `""]`
 reconstruct `[[],[null,""]]`, but neither is valid JSON.
@@ -99,22 +101,22 @@ fails, the tests have a gap. This is repeated with many different bugs, one at a
 
 A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.3:
+and the source code of version 0.4.4:
 
 | Planted bugs | Number |
 |---|---:|
-| Caught because a test failed | 292 |
+| Caught because a test failed | 368 |
 | Caught because the tests did not finish in time | 26 |
 | Not caught | 1 |
-| Rejected by the compiler | 11 |
-| **Total** | **330** |
+| Rejected by the compiler | 9 |
+| **Total** | **404** |
 
 The one that was not caught does not change what `splat` does. It disables a check in
 `decode_string`, that `\u` is followed by four more characters, but the scanner has already
 rejected any string in which it is not.
 
 These bugs are simple ones, so the results say more about gaps in the tests than about the
-correctness of the program. To repeat the check (about 10 minutes with two processors):
+correctness of the program. To repeat the check (about 11 minutes with two processors):
 
 ```
 cargo install cargo-mutants --locked

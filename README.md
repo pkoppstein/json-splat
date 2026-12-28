@@ -99,6 +99,7 @@ OPTIONS:
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
       --scalars          write a scalar as itself instead of skipping it
+  -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show help
   -V, --version          show the version
 ```
@@ -106,14 +107,6 @@ OPTIONS:
 With no FILE, or with `-`, `splat` reads standard input. Arguments after `--` are not taken
 as options, so `splat -- -k` reads a file named `-k`. A UTF-8 byte order mark at the beginning
 of a file or of standard input is skipped.
-
-### Exit status
-
-| Status | Meaning |
-|---|---|
-| 0 | success, even if there is no output. This includes stopping early because the program reading the output has done so, as in `splat huge.json \| head` |
-| 1 | a syntax error in the input, or an error in reading the input or writing the output |
-| 2 | an error in the command line, such as an unknown option or an invalid pointer; no input is read |
 
 ## Selecting what to splat
 
@@ -268,6 +261,36 @@ splat .features citylots.json | jq -n 'include "schema" {search: "."}; schema(in
 ```
 
 This assumes that `schema.jq` is in the current directory.
+
+## Verbose messages
+
+Sometimes it is unclear whether `splat` wrote nothing because there
+was nothing to write, or because of something like a mistyped pointer. 
+The `--verbose` option, which can be abbreviated to `-v`, can help the diagnosis.
+
+```
+$ cat orders.json
+{"orders": [{"id": "A", "items": ["x", "y"]}, {"id": "B", "items": {"z": 5}}]}
+
+$ splat -v '.orders[].item' orders.json
+splat: orders.json: .orders[].item: selected nothing: found an object at .orders[], but nothing at .orders[].item
+splat: orders.json: 0 items written
+
+$ splat -v '.orders[].id' orders.json
+splat: orders.json: .orders[].id: 2 scalars skipped (use --scalars to write scalars)
+splat: orders.json: 0 items written
+```
+
+Any messages triggered by this option are brief, and are written to the standard error
+output after each file has been read. They do not affect the output or the exit status.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | success, even if there is no output. This includes stopping early because the program reading the output has done so, as in `splat huge.json \| head` |
+| 1 | a syntax error in the input, or an error in reading the input or writing the output |
+| 2 | an error in the command line, such as an unknown option or an invalid pointer; no input is read |
 
 ## How it works
 

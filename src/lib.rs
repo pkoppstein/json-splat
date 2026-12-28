@@ -54,6 +54,64 @@ impl From<ObjectMode> for Options {
     }
 }
 
+/// What [`splat_report`] did.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Report {
+    /// How many JSON values there were at the top level of the input.
+    pub values: u64,
+    /// How many elements, members and scalars were written.
+    pub items: u64,
+    /// For each pointer, in the order given, what it selected.
+    pub selected: Vec<Selected>,
+}
+
+/// What a pointer selected.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Selected {
+    pub arrays: u64,
+    pub objects: u64,
+    pub scalars: u64,
+    /// How many of the arrays and objects were empty.
+    pub empty: u64,
+    /// The largest number of tokens that led to a value, and the types of those values.
+    depth: usize,
+    types: [bool; 3],
+}
+
+const TYPES: [&str; 3] = ["an array", "an object", "a scalar"];
+
+impl Selected {
+    /// `depth` tokens of the pointer have led to a value that begins with `first`.
+    fn reach(&mut self, depth: usize, first: Option<u8>) {
+        if depth > self.depth {
+            self.depth = depth;
+            self.types = [false; 3];
+        }
+        if depth == self.depth {
+            self.types[match first {
+                Some(b'[') => 0,
+                Some(b'{') => 1,
+                _ => 2,
+            }] = true;
+        }
+    }
+
+    /// If `pointer`, for which this is the result, selected nothing, say how far it led.
+    pub fn why_nothing(&self, pointer: &Pointer) -> Option<String> {
+        let found: Vec<&str> = TYPES.iter().zip(self.types).filter(|(_, seen)| *seen).map(|(t, _)| *t).collect();
+        (self.arrays + self.objects + self.scalars == 0 && !found.is_empty()).then(|| {
+            format!(
+                "found {} at {}, but nothing at {}",
+                found.join(" and "),
+                pointer.place(self.depth),
+                pointer.place(self.depth + 1)
+            )
+        })
+    }
+}
+
 /// An error, with the byte offset in the input at which it was detected.
 #[derive(Debug)]
 pub enum Error {
@@ -137,19 +195,21 @@ fn element(text: &[u8]) -> Elements {
 pub struct Pointer {
     text: String,
     tokens: Vec<Token>,
+    /// Where in `text` each token ends.
+    ends: Vec<usize>,
 }
 
 impl Pointer {
     /// The pointer to the whole document.
     pub fn root() -> Pointer {
-        Pointer { text: String::new(), tokens: Vec::new() }
+        Pointer { text: String::new(), tokens: Vec::new(), ends: Vec::new() }
     }
 
     /// Parse a JSON Pointer or a jq path. A JSON Pointer is empty or starts with `/`, and a
     /// jq path starts with `.`, so it is always clear which one is meant.
     pub fn parse(text: &str) -> std::result::Result<Pointer, String> {
-        let tokens = match text.as_bytes().first() {
-            None => Vec::new(),
+        let (tokens, ends) = match text.as_bytes().first() {
+            None => (Vec::new(), Vec::new()),
             Some(b'/') => json_pointer(text)?,
             Some(b'.') => jq_path(text).map_err(|e| {
                 format!("{text:?} is not a supported jq path: {e}\n(a path consists of .name, .\"any key\", [N] and [])")
@@ -160,11 +220,19 @@ impl Pointer {
                 ))
             }
         };
-        Ok(Pointer { text: text.to_string(), tokens })
+        Ok(Pointer { text: text.to_string(), tokens, ends })
     }
 
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// Where the first `n` tokens lead, for a message.
+    fn place(&self, n: usize) -> String {
+        match n {
+            0 => "the top level".into(),
+            n => self.text[..self.ends[n - 1]].into(),
+        }
     }
 
     /// Could some value selected by `self` contain, or be, a value selected by `other`?
@@ -174,9 +242,12 @@ impl Pointer {
     }
 }
 
+/// The tokens of a pointer, and where in its text each of them ends.
+type Tokens = (Vec<Token>, Vec<usize>);
+
 /// The tokens of a JSON Pointer that starts with `/`; every `~` must be `~0` or `~1`.
-fn json_pointer(text: &str) -> std::result::Result<Vec<Token>, String> {
-    let mut tokens = Vec::new();
+fn json_pointer(text: &str) -> std::result::Result<Tokens, String> {
+    let (mut tokens, mut ends, mut end) = (Vec::new(), Vec::new(), 0);
     for raw in text[1..].split('/') {
         let mut key = Vec::with_capacity(raw.len());
         let mut it = raw.bytes();
@@ -193,18 +264,20 @@ fn json_pointer(text: &str) -> std::result::Result<Vec<Token>, String> {
         }
         let elements = if key == b"-" { Elements::All } else { element(&key) };
         tokens.push(Token { key: Some(key), elements });
+        end += 1 + raw.len();
+        ends.push(end);
     }
-    Ok(tokens)
+    Ok((tokens, ends))
 }
 
 /// The tokens of a jq path that starts with `.`, such as `.a."b c"[0].d[]`. As in jq, a `.`
 /// before `[` is optional, except at the beginning, and `["a"]` means the same as `."a"`.
-fn jq_path(text: &str) -> Result<Vec<Token>> {
+fn jq_path(text: &str) -> Result<Tokens> {
     let mut s = Scanner::new(text.as_bytes());
-    let mut tokens = Vec::new();
+    let (mut tokens, mut ends) = (Vec::new(), Vec::new());
     s.expect(b'.')?;
     if s.peek()?.is_none() {
-        return Ok(tokens);
+        return Ok((tokens, ends));
     }
     let mut after_dot = true;
     loop {
@@ -248,12 +321,13 @@ fn jq_path(text: &str) -> Result<Vec<Token>> {
                 after_dot = true;
                 continue;
             }
-            None if !after_dot => return Ok(tokens),
+            None if !after_dot => return Ok((tokens, ends)),
             _ => {
                 let want = if after_dot { "a name, a string or '['" } else { "'.', '[' or the end" };
                 return s.err(format!("expected {want}, found {}", next.map_or("the end".into(), show)));
             }
         }
+        ends.push(s.offset() as usize);
         after_dot = false;
     }
 }
@@ -287,7 +361,7 @@ struct Out {
     on: bool,
 }
 
-// The small functions marked `inline(always)`, here and in `Scanner`, are called for nearly
+// The functions marked `inline(always)`, here and in `Scanner`, are called for nearly
 // every byte or token. Left to itself, the compiler sometimes stops inlining one of them after
 // an unrelated change elsewhere, and splat is then about 20% slower.
 impl Out {
@@ -417,6 +491,7 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Copy a string, whose opening quote has already been consumed, to `out`.
+    #[inline(always)]
     fn string(&mut self, out: &mut Out) -> Result<()> {
         out.push(b'"');
         loop {
@@ -700,11 +775,14 @@ struct Splatter<'w, R, W> {
     item: Out,
     /// `item` holds a scalar that has not been written yet.
     pending: bool,
+    /// The array or object last splatted was empty.
+    empty: bool,
     key: Out,
     skip: Out,
     /// If paths are wanted, the path to the value at hand, except that the `]` of an array
     /// path is missing.
     path: Vec<u8>,
+    report: Report,
 }
 
 /// Add an object's key, as in the source, to a path.
@@ -740,6 +818,30 @@ fn add_comma(path: &mut Vec<u8>) {
 }
 
 impl<R: Read, W: Write> Splatter<'_, R, W> {
+    /// Splat every value in the input.
+    fn run(&mut self, pointers: &[Pointer]) -> Result<()> {
+        let active: Active =
+            pointers.iter().enumerate().map(|(id, pointer)| Step { pointer, id, depth: 0 }).collect();
+        self.s.skip_bom()?;
+        loop {
+            self.s.skip_ws()?;
+            let Some(first) = self.s.peek()? else {
+                return Ok(());
+            };
+            self.report.values += 1;
+            self.walk(&active)?;
+            // A top-level number or literal must not run into another: `truefalse`, `01`.
+            if first == b'-' || first.is_ascii_alphanumeric() {
+                if let Some(c) = self.s.peek()? {
+                    if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.') {
+                        return self.s.err(format!("expected whitespace after a top-level value, found {}", show(c)));
+                    }
+                }
+            }
+            self.write_pending()?;
+        }
+    }
+
     /// Splat the value that starts here: an array's elements, an object's members;
     /// a scalar is checked, and left for `write_pending` if scalars are wanted. An item is
     /// written only when the `,` or bracket after it has been seen: until then, `12` might be
@@ -753,6 +855,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             Some(b'[') => {
                 self.s.pos += 1;
                 if self.s.empty(b']')? {
+                    self.empty = true;
                     return Ok(());
                 }
                 for i in 0u64.. {
@@ -766,6 +869,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     self.item.buf.push(b'\n');
                     let more = self.s.separator(b']')?;
                     self.w.write_all(&self.item.buf)?;
+                    self.report.items += 1;
                     if !more {
                         break;
                     }
@@ -775,6 +879,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             Some(b'{') => {
                 self.s.pos += 1;
                 if self.s.empty(b'}')? {
+                    self.empty = true;
                     return Ok(());
                 }
                 let single = self.options.mode == ObjectMode::Singleton;
@@ -808,6 +913,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     }
                     let more = self.s.separator(b'}')?;
                     self.w.write_all(&self.item.buf)?;
+                    self.report.items += 1;
                     if !more {
                         return Ok(());
                     }
@@ -838,15 +944,16 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         if self.pending {
             self.pending = false;
             self.w.write_all(&self.item.buf)?;
+            self.report.items += 1;
         }
         Ok(())
     }
 
-    /// Walk the value that starts here, following `active`: pairs of a pointer and how many
-    /// of its tokens have been matched so far. Values no pointer leads into are skipped.
+    /// Walk the value that starts here, following the pointers in `active`. Values no
+    /// pointer leads into are skipped.
     /// Like `Scanner::value`, this uses an explicit stack, so that neither deep input nor a
     /// long pointer can overflow the call stack.
-    fn walk<'p>(&mut self, active: &[(&'p Pointer, usize)]) -> Result<()> {
+    fn walk<'p>(&mut self, active: &[Step<'p>]) -> Result<()> {
         let array_path = self.options.mode == ObjectMode::ArrayPaths;
         let paths = self.options.mode.with_paths();
         self.path.clear();
@@ -899,17 +1006,37 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         Ok(())
     }
 
+    /// Splat the value that starts here with the byte `first`, which pointer `id` selected.
+    fn selected(&mut self, id: usize, first: Option<u8>) -> Result<()> {
+        let selected = &mut self.report.selected[id];
+        match first {
+            Some(b'[') => selected.arrays += 1,
+            Some(b'{') => selected.objects += 1,
+            _ => {
+                selected.scalars += 1;
+                return self.here();
+            }
+        }
+        self.empty = false;
+        self.here()?;
+        self.report.selected[id].empty += u64::from(self.empty);
+        Ok(())
+    }
+
     /// Begin the value that starts here. If it is a non-empty container that some pointer
     /// leads further into, consume its opening bracket and return a frame for it;
     /// otherwise consume the whole value, splatting it if a pointer selects it.
     fn enter<'p>(&mut self, active: Active<'p>) -> Result<Option<Frame<'p>>> {
         self.s.skip_ws()?;
-        if active.iter().any(|(p, d)| *d == p.tokens.len()) {
-            // check_pointers ensures no other pointer continues into this value
-            self.here()?;
-            return Ok(None);
+        let first = self.s.peek()?;
+        for step in &active {
+            self.report.selected[step.id].reach(step.depth, first);
         }
-        let close = match self.s.peek()? {
+        if let Some(step) = active.iter().find(|step| step.depth == step.pointer.tokens.len()) {
+            // check_pointers ensures no other pointer continues into this value
+            return self.selected(step.id, first).map(|()| None);
+        }
+        let close = match first {
             Some(b'[') => b']',
             Some(b'{') => b'}',
             _ => {
@@ -927,7 +1054,16 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
 }
 
 /// Pointers being followed, each with the number of its tokens matched so far.
-type Active<'p> = Vec<(&'p Pointer, usize)>;
+/// A pointer, its position among the pointers given, and how many of its tokens have been
+/// matched so far.
+#[derive(Clone, Copy)]
+struct Step<'p> {
+    pointer: &'p Pointer,
+    id: usize,
+    depth: usize,
+}
+
+type Active<'p> = Vec<Step<'p>>;
 
 /// A container that `walk` is inside.
 struct Frame<'p> {
@@ -941,8 +1077,12 @@ struct Frame<'p> {
 }
 
 /// The pointers in `active` whose next token satisfies `matches`, moved past that token.
-fn advance<'p>(active: &[(&'p Pointer, usize)], matches: impl Fn(&Token) -> bool) -> Active<'p> {
-    active.iter().filter(|(p, d)| matches(&p.tokens[*d])).map(|&(p, d)| (p, d + 1)).collect()
+fn advance<'p>(active: &[Step<'p>], matches: impl Fn(&Token) -> bool) -> Active<'p> {
+    active
+        .iter()
+        .filter(|step| matches(&step.pointer.tokens[step.depth]))
+        .map(|step| Step { depth: step.depth + 1, ..*step })
+        .collect()
 }
 
 /// Splat every top-level value in `input` to `output`, one item per line.
@@ -967,34 +1107,33 @@ pub fn splat_at<R: Read, W: Write>(
     options: impl Into<Options>,
     pointers: &[Pointer],
 ) -> Result<()> {
+    splat_report(input, output, options, pointers, &mut Report::default())
+}
+
+/// The same as [`splat_at`], but say in `report`, which is overwritten, what was done. After
+/// an error, that is what was done up to then.
+pub fn splat_report<R: Read, W: Write>(
+    input: R,
+    output: &mut W,
+    options: impl Into<Options>,
+    pointers: &[Pointer],
+    report: &mut Report,
+) -> Result<()> {
     let mut sp = Splatter {
         s: Scanner::new(input),
         w: output,
         options: options.into(),
         item: Out::new(true),
         pending: false,
+        empty: false,
         key: Out::new(true),
         skip: Out::new(false),
         path: Vec::new(),
+        report: Report { selected: vec![Selected::default(); pointers.len()], ..Report::default() },
     };
-    let active: Vec<(&Pointer, usize)> = pointers.iter().map(|p| (p, 0)).collect();
-    sp.s.skip_bom()?;
-    loop {
-        sp.s.skip_ws()?;
-        let Some(first) = sp.s.peek()? else {
-            return Ok(());
-        };
-        sp.walk(&active)?;
-        // A top-level number or literal must not run into another: `truefalse`, `01`.
-        if first == b'-' || first.is_ascii_alphanumeric() {
-            if let Some(c) = sp.s.peek()? {
-                if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.') {
-                    return sp.s.err(format!("expected whitespace after a top-level value, found {}", show(c)));
-                }
-            }
-        }
-        sp.write_pending()?;
-    }
+    let result = sp.run(pointers);
+    *report = sp.report;
+    result
 }
 
 #[cfg(test)]
@@ -1192,6 +1331,53 @@ mod tests {
         assert_eq!(at(doc, &[".\"-\""]), "1\n");
         assert_eq!(at(doc, &[".\"0\""]), "2\n");
         assert_eq!(at(doc, &[".\"\""]), "3\n");
+    }
+
+    fn report(input: &str, pointers: &[&str]) -> (Report, Vec<Pointer>) {
+        let ps: Vec<Pointer> = pointers.iter().map(|p| Pointer::parse(p).unwrap()).collect();
+        let mut report = Report::default();
+        let _ = splat_report(input.as_bytes(), &mut Vec::new(), ObjectMode::Singleton, &ps, &mut report);
+        (report, ps)
+    }
+
+    #[test]
+    fn report_counts() {
+        let (r, _) = report("[[1,2],{\"a\":3},[],{},4,5,6] {\"x\":[7]} 8", &[".[]", ".x"]);
+        assert_eq!((r.values, r.items), (3, 4));
+        let counts = |s: &Selected| (s.arrays, s.objects, s.scalars, s.empty);
+        assert_eq!(counts(&r.selected[0]), (2, 2, 3, 2));
+        assert_eq!(counts(&r.selected[1]), (1, 0, 0, 0));
+        // up to an error
+        let (r, _) = report("[1,2] [3,4", &["."]);
+        assert_eq!((r.values, r.items, r.selected[0].arrays), (2, 3, 2));
+        assert_eq!(report(" ", &["."]).0.values, 0);
+    }
+
+    #[test]
+    fn why_nothing() {
+        let doc = r#"{"a":{"b":5},"e":[],"m":[{"t":"x"},{"t":[7]},[8]],"b c":{}}"#;
+        let why = |p: &str| {
+            let (r, ps) = report(doc, &[p]);
+            r.selected[0].why_nothing(&ps[0])
+        };
+        for selects in [".", "", ".a.b", ".e", ".m[]", "/m/-/t", ".m[1].t[0]"] {
+            assert_eq!(why(selects), None, "{selects}");
+        }
+        for (p, reason) in [
+            (".x.y", "found an object at the top level, but nothing at .x"),
+            ("/x/y", "found an object at the top level, but nothing at /x"),
+            (".a[]", "found an object at .a, but nothing at .a[]"),
+            (".a.b.c.d", "found a scalar at .a.b, but nothing at .a.b.c"),
+            (".e.[].z", "found an array at .e, but nothing at .e.[]"),
+            (".m[10].t", "found an array at .m, but nothing at .m[10]"),
+            ("/m/-/u/0", "found an array and an object at /m/-, but nothing at /m/-/u"),
+            (".m[].t.z", "found an array and a scalar at .m[].t, but nothing at .m[].t.z"),
+            (r#"."b c"["d\"."].e"#, r#"found an object at ."b c", but nothing at ."b c"["d\"."]"#),
+            ("/b c/~1~0/e", "found an object at /b c, but nothing at /b c/~1~0"),
+        ] {
+            assert_eq!(why(p).as_deref(), Some(reason), "{p}");
+        }
+        assert_eq!(report("", &[".a"]).0.selected[0].why_nothing(&Pointer::parse(".a").unwrap()), None);
     }
 
     #[test]

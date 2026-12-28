@@ -93,6 +93,68 @@ fn with_p_every_argument_is_a_file() {
     assert_eq!(stdout(&o), "1\n2\n4\n");
 }
 
+/// The messages that `--verbose` adds, without the "splat: <stdin>: " before each.
+fn verbose(args: &[&str], input: &str) -> Vec<String> {
+    let quiet = run(args, input);
+    let with = |option| {
+        let o = run(&[&[option], args].concat(), input);
+        assert_eq!((o.status.code(), stdout(&o)), (quiet.status.code(), stdout(&quiet)), "{args:?}");
+        stderr(&o)
+    };
+    let messages = with("--verbose");
+    assert_eq!(with("-v"), messages);
+    let added = messages.strip_prefix(&stderr(&quiet)).expect("the usual messages come first");
+    added.lines().map(|l| l.strip_prefix("splat: <stdin>: ").unwrap().to_string()).collect()
+}
+
+#[test]
+fn verbose_messages() {
+    let doc = "{\"a\": [1, 2], \"b\": 3, \"c\": [], \"d\": [4, {\"x\": 5}]}";
+    assert_eq!(verbose(&[], doc), ["4 items written"]);
+    assert_eq!(verbose(&["-k"], "{\"a\": 1}"), ["1 item written"]);
+    assert_eq!(verbose(&["-p", ".a"], doc), ["2 items written"]);
+    assert_eq!(
+        verbose(&["-p", ".A", "-p", "/a"], doc),
+        [".A: selected nothing: found an object at the top level, but nothing at .A", "2 items written"]
+    );
+    assert_eq!(
+        verbose(&["-p", ".b"], doc),
+        [".b: 1 scalar skipped (use --scalars to write scalars)", "0 items written"]
+    );
+    assert_eq!(verbose(&["--scalars", "-p", ".b"], doc), ["1 item written"]);
+    assert_eq!(
+        verbose(&[], "1 [2] 3"),
+        ["top level: 2 scalars skipped (use --scalars to write scalars)", "1 item written"]
+    );
+    assert_eq!(verbose(&["-p", ".c"], doc), [".c: selected only empty arrays or objects", "0 items written"]);
+    assert_eq!(verbose(&["-p", ".[]"], "[[], [1]]"), ["1 item written"]);
+    assert_eq!(
+        verbose(&["-p", ".[]"], "[[], {}]"),
+        [".[]: selected only empty arrays or objects", "0 items written"]
+    );
+    assert_eq!(
+        verbose(&["--keys", "-p", ".d[]", "-p", ".a"], doc),
+        [".d[]: 1 scalar skipped", ".a: 1 array skipped (--keys writes only the keys of objects)", "1 key written"]
+    );
+    assert_eq!(
+        verbose(&["-p", ".a"], " "),
+        ["there are no JSON values in the input", "0 items written"]
+    );
+    assert_eq!(verbose(&[], "[1, 2, 3"), ["2 items written before the error"]);
+    assert!(verbose(&["--nonsense"], "").is_empty());
+}
+
+#[test]
+fn verbose_messages_name_each_file() {
+    let o = run(&["-v", ".", "small.json", "other.json"], "");
+    let e = stderr(&o);
+    let lines: Vec<&str> = e.lines().collect();
+    assert_eq!(lines.len(), 2, "{e}");
+    assert!(lines[0].starts_with("splat: small.json: ") && lines[1].starts_with("splat: other.json: "), "{e}");
+    let e = stderr(&run(&["-v", "no-such-file.json"], ""));
+    assert_eq!(e.lines().count(), 1, "{e}"); // the error alone
+}
+
 #[test]
 fn double_dash_ends_options() {
     // after --, "-k" is a file name, so it is the only argument: a file that does not exist
@@ -139,10 +201,16 @@ fn version_and_help() {
 
 #[test]
 fn closed_pipe_ends_early_and_quietly() {
+    closed_pipe(&[], "");
+    closed_pipe(&["-v"], "splat: <stdin>: stopped early, because the output is no longer being read\n");
+}
+
+fn closed_pipe(args: &[&str], messages: &str) {
     // Like `splat big.json | head -1`: the reader goes away after one line. The input is
     // about 15 MB, far more than pipes and buffers hold, so if splat stops reading early,
     // the thread that writes the input finds its pipe closed.
     let mut child = Command::new(SPLAT)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -165,7 +233,7 @@ fn closed_pipe_ends_early_and_quietly() {
     let out = child.wait_with_output().unwrap();
     let stopped_early = writer.join().unwrap();
     assert!(out.status.success(), "status {:?}", out.status);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), messages);
     assert!(stopped_early, "splat read all of its input");
 }
 
