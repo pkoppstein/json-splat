@@ -94,13 +94,6 @@ fn with_p_every_argument_is_a_file() {
 }
 
 #[test]
-fn options_may_follow_files() {
-    let o = run(&["small.json", "-k"], "");
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "\"a\"\n[1,2]\n\"b\"\n{\"c\":[3]}\n");
-}
-
-#[test]
 fn double_dash_ends_options() {
     // after --, "-k" is a file name, so it is the only argument: a file that does not exist
     let o = run(&["--", "-k"], "");

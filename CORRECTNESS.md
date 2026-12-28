@@ -16,19 +16,27 @@ is always kept.
 1. **Reconstruction.** For an array, `[`, the output lines joined by `,`, and `]` together
    are the source, byte for byte, minus whitespace. The same is true of an object if the
    outer braces of each line are dropped and `{` and `}` are used; and with `-k`, if each
-   key line is joined to its value line by `:`.
+   key line is joined to its value line by `:`. (For `--paths` and `--array-paths`, see 7.)
 2. **Count.** An array of *n* elements produces exactly *n* lines. An object of *n* members
    produces *n* lines, or 2*n* with `-k`. Repeated keys count as separate members.
    With `--keys`, an object produces the *n* key lines that `-k` would write, and nothing
    else; an array produces nothing.
 3. **Order.** Lines are in the order of the source. In particular, an object's keys are
    never sorted or merged.
-4. **Validity.** Each line is one complete JSON value. For an object, it is an object with
-   a single member or, with `-k` or `--keys`, a key or a value.
+4. **Validity.** Except with `--paths` and `--array-paths`, each line is one complete JSON
+   value. For an object, it is an object with a single member or, with `-k` or `--keys`, a key
+   or a value.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
 6. **Pointers.** A pointer is a JSON Pointer or a jq path. The output for a pointer is what
    `splat` would produce for each selected value by itself, in the order of the source, even
-   if several pointers are given.
+   if several pointers are given. (With `--paths` and `--array-paths`, though, every path
+   begins at the top of the document.)
+7. **Paths.** With `--paths` or `--array-paths`, there is one line for each element, member
+   or, with `--scalars`, scalar. It consists of a path, a tab, and the element, the member's
+   value, or the scalar, minus whitespace. The keys in the path are spelled as in the source.
+   No line contains any other tab. With `--array-paths`, the path is a JSON array. With
+   `--paths`, it is a jq path that `splat` accepts as a pointer, and it selects the value on
+   the same line. If a key is repeated in an object, its path selects all of its values.
 
 Except for `--keys`, which the first does not cover, the second and third follow from the
 first and fourth together. The first is not enough by itself: the lines `[],[null` and `""]`
@@ -47,7 +55,7 @@ input is cut short there, what is left of it is written.)
 * A UTF-8 byte order mark at the beginning of the input is skipped, as RFC 8259 allows.
 * Strings are not checked for valid UTF-8. Invalid bytes are copied unchanged, so a line
   is only as valid as its source in that respect. The same goes for unpaired surrogates
-  such as `"\ud800"`.
+  such as `"\ud800"`. A path that contains invalid bytes cannot be used as a pointer.
 
 ## Resources
 
@@ -59,7 +67,8 @@ input is cut short there, what is left of it is written.)
   * keys: where a pointer leads into an object, each of its keys is held in memory, one at a
     time, both as written and decoded;
   * pointers: the pointers themselves, and how far each has been followed. This depends on
-    the pointers, not on the input.
+    the pointers, not on the input;
+  * paths: with `--paths` or `--array-paths`, the path to the current item.
 * Neither deeply nested input nor a long pointer can overflow the call stack.
 
 ## Tests
@@ -90,15 +99,15 @@ fails, the tests have a gap. This is repeated with many different bugs, one at a
 
 A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.2:
+and the source code of version 0.4.3:
 
 | Planted bugs | Number |
 |---|---:|
-| Caught because a test failed | 278 |
+| Caught because a test failed | 292 |
 | Caught because the tests did not finish in time | 26 |
 | Not caught | 1 |
 | Rejected by the compiler | 11 |
-| **Total** | **316** |
+| **Total** | **330** |
 
 The one that was not caught does not change what `splat` does. It disables a check in
 `decode_string`, that `\u` is followed by four more characters, but the scanner has already

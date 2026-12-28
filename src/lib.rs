@@ -13,7 +13,8 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-/// How the members of an object are written.
+/// How the members of an object are written and, for the last two, the elements of an array
+/// and scalars as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectMode {
@@ -24,13 +25,24 @@ pub enum ObjectMode {
     /// One line per member: the key alone. Values are checked but not stored, and arrays,
     /// having no keys, produce nothing.
     Keys,
+    /// One line per member, element or scalar: its path, a tab, and the value. The path is a
+    /// jq path such as `.a[0]."b c"`, which [`Pointer::parse`] accepts.
+    Paths,
+    /// The same as `Paths`, but the path is a JSON array such as `["a",0,"b c"]`.
+    ArrayPaths,
+}
+
+impl ObjectMode {
+    fn with_paths(self) -> bool {
+        matches!(self, ObjectMode::Paths | ObjectMode::ArrayPaths)
+    }
 }
 
 /// What to write. An [`ObjectMode`] can be given wherever `Options` are expected; it means
 /// that mode and no scalars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// How the members of an object are written.
+    /// How the members of an object, or all items, are written.
     pub mode: ObjectMode,
     /// Whether splatting a scalar writes the scalar itself, rather than nothing.
     pub scalars: bool,
@@ -690,6 +702,41 @@ struct Splatter<'w, R, W> {
     pending: bool,
     key: Out,
     skip: Out,
+    /// If paths are wanted, the path to the value at hand, except that the `]` of an array
+    /// path is missing.
+    path: Vec<u8>,
+}
+
+/// Add an object's key, as in the source, to a path.
+fn add_key(path: &mut Vec<u8>, key: &[u8], array_path: bool) {
+    if array_path {
+        add_comma(path);
+        path.extend_from_slice(key);
+        return;
+    }
+    path.push(b'.');
+    let name = &key[1..key.len() - 1];
+    let plain = name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && name.first().is_some_and(|c| !c.is_ascii_digit());
+    path.extend_from_slice(if plain { name } else { key });
+}
+
+/// Add an array index to a path.
+fn add_index(path: &mut Vec<u8>, i: impl fmt::Display, array_path: bool) {
+    // Writing to memory cannot fail.
+    let _ = if array_path {
+        add_comma(path);
+        write!(path, "{i}")
+    } else {
+        write!(path, "{}[{i}]", if path.is_empty() { "." } else { "" })
+    };
+}
+
+/// Add a comma to an array path, unless this is its beginning.
+fn add_comma(path: &mut Vec<u8>) {
+    if path.last() != Some(&b'[') {
+        path.push(b',');
+    }
 }
 
 impl<R: Read, W: Write> Splatter<'_, R, W> {
@@ -699,6 +746,8 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
     /// a truncated `123`.
     fn here(&mut self) -> Result<()> {
         let keys_only = self.options.mode == ObjectMode::Keys;
+        let array_path = self.options.mode == ObjectMode::ArrayPaths;
+        let paths = self.options.mode.with_paths();
         match self.s.peek()? {
             Some(b'[') if keys_only => self.s.value(&mut self.skip),
             Some(b'[') => {
@@ -706,16 +755,22 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                 if self.s.empty(b']')? {
                     return Ok(());
                 }
-                loop {
+                for i in 0u64.. {
                     self.item.buf.clear();
+                    if paths {
+                        self.item.buf.extend_from_slice(&self.path);
+                        add_index(&mut self.item.buf, i, array_path);
+                        self.end_path(array_path);
+                    }
                     self.s.value(&mut self.item)?;
                     self.item.buf.push(b'\n');
                     let more = self.s.separator(b']')?;
                     self.w.write_all(&self.item.buf)?;
                     if !more {
-                        return Ok(());
+                        break;
                     }
                 }
+                Ok(())
             }
             Some(b'{') => {
                 self.s.pos += 1;
@@ -730,10 +785,18 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     }
                     self.s.skip_ws()?;
                     self.s.expect(b'"')?;
-                    self.s.string(&mut self.item)?;
+                    if paths {
+                        self.key.buf.clear();
+                        self.s.string(&mut self.key)?;
+                        self.item.buf.extend_from_slice(&self.path);
+                        add_key(&mut self.item.buf, &self.key.buf, array_path);
+                        self.end_path(array_path);
+                    } else {
+                        self.s.string(&mut self.item)?;
+                        self.item.buf.push(if single { b':' } else { b'\n' });
+                    }
                     self.s.skip_ws()?;
                     self.s.expect(b':')?;
-                    self.item.buf.push(if single { b':' } else { b'\n' });
                     if keys_only {
                         self.s.value(&mut self.skip)?;
                     } else {
@@ -752,6 +815,10 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             }
             _ if self.options.scalars => {
                 self.item.buf.clear();
+                if paths {
+                    self.item.buf.extend_from_slice(if self.path.is_empty() { b"." } else { &self.path });
+                    self.end_path(array_path);
+                }
                 self.s.value(&mut self.item)?;
                 self.item.buf.push(b'\n');
                 self.pending = true;
@@ -759,6 +826,11 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             }
             _ => self.s.value(&mut self.skip),
         }
+    }
+
+    /// Complete the path at the beginning of `item`. The value comes next.
+    fn end_path(&mut self, array_path: bool) {
+        self.item.buf.extend_from_slice(if array_path { b"]\t" } else { b"\t" });
     }
 
     /// Write the scalar left by `here`, if any, now that what follows it has been checked.
@@ -775,15 +847,25 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
     /// Like `Scanner::value`, this uses an explicit stack, so that neither deep input nor a
     /// long pointer can overflow the call stack.
     fn walk<'p>(&mut self, active: &[(&'p Pointer, usize)]) -> Result<()> {
+        let array_path = self.options.mode == ObjectMode::ArrayPaths;
+        let paths = self.options.mode.with_paths();
+        self.path.clear();
+        if array_path {
+            self.path.push(b'[');
+        }
         let mut stack: Vec<Frame<'p>> = Vec::new();
         if let Some(frame) = self.enter(active.to_vec())? {
             stack.push(frame);
         }
         'child: while let Some(frame) = stack.last_mut() {
             // Here an element or member of `frame` begins.
+            self.path.truncate(frame.path);
             let next: Active<'p> = if frame.close == b']' {
                 let i = frame.index;
                 frame.index += 1;
+                if paths {
+                    add_index(&mut self.path, i, array_path);
+                }
                 advance(&frame.active, |t| t.matches_index(i))
             } else {
                 self.s.skip_ws()?;
@@ -791,6 +873,9 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                 self.key.buf.clear();
                 self.s.string(&mut self.key)?;
                 let name = decode_string(&self.key.buf);
+                if paths {
+                    add_key(&mut self.path, &self.key.buf, array_path);
+                }
                 self.s.skip_ws()?;
                 self.s.expect(b':')?;
                 advance(&frame.active, |t| t.key.as_ref() == Some(&name))
@@ -837,7 +922,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         if self.s.empty(close)? {
             return Ok(None);
         }
-        Ok(Some(Frame { active, close, index: 0 }))
+        Ok(Some(Frame { active, close, index: 0, path: self.path.len() }))
     }
 }
 
@@ -851,6 +936,8 @@ struct Frame<'p> {
     close: u8,
     /// The index of the next element, for an array.
     index: usize,
+    /// How much of `Splatter::path` leads to this container.
+    path: usize,
 }
 
 /// The pointers in `active` whose next token satisfies `matches`, moved past that token.
@@ -888,6 +975,7 @@ pub fn splat_at<R: Read, W: Write>(
         pending: false,
         key: Out::new(true),
         skip: Out::new(false),
+        path: Vec::new(),
     };
     let active: Vec<(&Pointer, usize)> = pointers.iter().map(|p| (p, 0)).collect();
     sp.s.skip_bom()?;

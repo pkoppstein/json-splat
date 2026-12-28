@@ -1024,6 +1024,99 @@ null
 [".a.", "-"]
 null
 
+# ---- --paths and --array-paths ----
+
+# at the top level, for each type
+["--paths"]
+[1, [2, 3]] {"a": {"b": 4}, "\u0061": [5]} 6 [] {}
+.[0]	1
+.[1]	[2,3]
+.a	{"b":4}
+."\u0061"	[5]
+
+["--array-paths"]
+[1, [2, 3]] {"a": {"b": 4}, "\u0061": [5]} 6 [] {}
+[0]	1
+[1]	[2,3]
+["a"]	{"b":4}
+["\u0061"]	[5]
+
+# a scalar at the top level
+["--paths", "--scalars"]
+6 [7] "x"
+.	6
+.[0]	7
+.	"x"
+
+["--scalars", "--array-paths"]
+6 [7] "x"
+[]	6
+[0]	7
+[]	"x"
+
+# Keys are quoted if they need to be. A tab in a string is always written as an escape.
+["--paths"]
+{"a_1": 1, "1a": 2, "": 3, "b c": 4, "é": 5, "x\ty": "\t", "0": 6, "_": 7}
+.a_1	1
+."1a"	2
+.""	3
+."b c"	4
+."é"	5
+."x\ty"	"\t"
+."0"	6
+._	7
+
+# which array or object each item came from
+["--paths", ".orders[].items", "-"]
+{"orders": [{"items": [{"n": 1.50}, 2]}, {"id": 3}, {"items": {"x y": 1E400}}]}
+.orders[0].items[0]	{"n":1.50}
+.orders[0].items[1]	2
+.orders[2].items."x y"	1E400
+
+["--array-paths", ".orders[].items", "-"]
+{"orders": [{"items": [{"n": 1.50}, 2]}, {"id": 3}, {"items": {"x y": 1E400}}]}
+["orders",0,"items",0]	{"n":1.50}
+["orders",0,"items",1]	2
+["orders",2,"items","x y"]	1E400
+
+# with a JSON Pointer, the paths are the same
+["--paths", "--scalars", "/-/a", "-"]
+[{"a": 1}, {"a": [2]}, {"-": [0], "a": {"b": 3}}]
+.[0].a	1
+.[1].a[0]	2
+.[2].a.b	3
+
+# several pointers, at different depths
+["--array-paths", "-p", ".b", "-p", ".a.c[]"]
+{"a": {"b": [0], "c": [[1], 2, {"d": 3}]}, "b": [4]} {"b": [5]}
+["a","c",0,0]	1
+["a","c",2,"d"]	3
+["b",0]	4
+["b",0]	5
+
+# an item is written only when it is known to be complete
+%%FAIL 1 unexpected end of input at byte 13
+["--paths", ".a", "-"]
+{"a": [1, 23
+.a[0]	1
+
+%%FAIL 1 expected ',' or ']', found '}' at byte 11
+["--array-paths"]
+[1, {"a":2}}
+[0]	1
+
+%%FAIL 2 --paths cannot be used with -k
+["-k", "--paths"]
+null
+
+%%FAIL 2 --array-paths cannot be used with --keys
+["--array-paths", "--keys"]
+null
+
+%%FAIL 2 --array-paths cannot be used with --paths
+["--paths", "--array-paths"]
+null
+
 # ---- command-line errors ----
 
 %%FAIL 2 needs a POINTER

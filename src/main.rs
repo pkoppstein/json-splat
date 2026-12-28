@@ -14,8 +14,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn usage(me: &str) -> String {
     format!(
         "Usage: {me} [OPTIONS] [FILE]
-       {me} [OPTIONS] POINTER FILE ...
-       {me} [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
+       {me} [OPTIONS] POINTER FILE...
+       {me} [OPTIONS] -p POINTER [-p POINTER]... [FILE]...
+
+The pointer specifications can be interspersed with the OPTIONS.
 
 Write the top-level items of each JSON value in each FILE (default, or '-':
 standard input) as JSON Lines, one item per line:
@@ -25,7 +27,13 @@ standard input) as JSON Lines, one item per line:
   object   each member, as {{\"key\":value}}   key, then value  each key
   scalar   nothing                         the same         nothing
 
-With --scalars, alone or with -k, a scalar produces itself.
+With --scalars, a scalar produces itself.
+
+With --paths or --array-paths, each element, member or (with --scalars) scalar
+produces its path, a tab, and its value. For example:
+
+  --paths        .a[0].\"b c\"     5       a jq path, which can be used as a POINTER
+  --array-paths  [\"a\",0,\"b c\"]   5       an array, for further processing with jq
 
 A POINTER selects what to splat instead of the top level. It can be written as a
 jq path or as a JSON Pointer (RFC 6901):
@@ -44,15 +52,20 @@ Items are copied as written, apart from whitespace between tokens, so numbers,
 escapes and duplicate keys are kept. Several JSON values in a row are splatted
 in turn. On a syntax error, items already written stay written.
 
-Options:
-  -p, --pointer POINTER  splat the values POINTER selects; may be repeated
+Pointers:
+  -p, --pointer POINTER  splat the values POINTER selects
+
+OPTIONS:
   -k, --kv               write each object member as two lines: the key, then the value
       --keys             write only the keys of objects; arrays and scalars produce
-                         nothing. Cannot be used with -k or --scalars
-      --scalars          write a scalar as itself instead of skipping it; may be used
-                         with -k, but not with --keys
+                         nothing. Cannot be used with --scalars
+      --paths            write the path to each item, a tab, and its value
+      --array-paths      the same, with the path as an array of keys and indices
+      --scalars          write a scalar as itself instead of skipping it
   -h, --help             show this help
   -V, --version          show the version
+
+Only one of -k, --keys, --paths and --array-paths can be used.
 "
     )
 }
@@ -92,7 +105,7 @@ fn main() -> ExitCode {
     };
 
     let mut options = Options::from(ObjectMode::Singleton);
-    let (mut kv, mut keys) = (false, false);
+    let mut modes: Vec<(&str, ObjectMode)> = Vec::new();
     let mut positional: Vec<OsString> = Vec::new();
     let mut pointer_texts: Vec<OsString> = Vec::new();
     let mut only_positional = false;
@@ -115,8 +128,10 @@ fn main() -> ExitCode {
                 Some(v) => pointer_texts.push(v),
                 None => return usage_error(format!("option {text} needs a POINTER")),
             },
-            "-k" | "--kv" => kv = true,
-            "--keys" => keys = true,
+            "-k" | "--kv" => modes.push(("-k", ObjectMode::KeyValue)),
+            "--keys" => modes.push(("--keys", ObjectMode::Keys)),
+            "--paths" => modes.push(("--paths", ObjectMode::Paths)),
+            "--array-paths" => modes.push(("--array-paths", ObjectMode::ArrayPaths)),
             "--scalars" => options.scalars = true,
             "-h" | "--help" => {
                 print!("{}", usage(&me));
@@ -130,13 +145,16 @@ fn main() -> ExitCode {
         }
     }
 
-    options.mode = match (kv, keys) {
-        (true, true) => return usage_error("--keys cannot be used with -k".into()),
-        (_, true) if options.scalars => return usage_error("--keys cannot be used with --scalars".into()),
-        (true, _) => ObjectMode::KeyValue,
-        (_, true) => ObjectMode::Keys,
-        _ => ObjectMode::Singleton,
-    };
+    modes.sort_by_key(|(name, _)| *name);
+    modes.dedup();
+    match modes[..] {
+        [] => {}
+        [("--keys", _)] if options.scalars => {
+            return usage_error("--keys cannot be used with --scalars".into());
+        }
+        [(_, mode)] => options.mode = mode,
+        [(a, _), (b, _), ..] => return usage_error(format!("{a} cannot be used with {b}")),
+    }
 
     // Without -p, the first of two or more arguments is the pointer.
     let positional_pointer = pointer_texts.is_empty() && positional.len() >= 2;

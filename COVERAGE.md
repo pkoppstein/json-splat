@@ -1,7 +1,8 @@
 # Functional coverage of `splat` testing
 
-The 186 command-line cases in [`tests/splat.test`](tests/splat.test) exercise
-all five output modes with each of four ways to select values.
+The 200 command-line cases in [`tests/splat.test`](tests/splat.test) exercise
+all five output modes shown below with each of four ways to select values.
+Another 11 use `--paths` or `--array-paths`.
 
 | What the cases exercise | Combinations covered |
 |---|---:|
@@ -16,14 +17,21 @@ and the other test suites, see [CORRECTNESS.md](CORRECTNESS.md).
 
 | Status | Expected outcome | Cases |
 |:---:|---|---:|
-| 0 | Success, including cases with no output | 119 |
-| 1 | Malformed JSON (40) or a file error (1) | 41 |
-| 2 | Command-line error | 26 |
-| | **Total** | **186** |
+| 0 | Success, including cases with no output | 128 |
+| 1 | Malformed JSON (42) or a file error (1) | 43 |
+| 2 | Command-line error | 29 |
+| | **Total** | **200** |
 
-The 26 command-line errors cover overlapping pointers (8), invalid pointer
-syntax (6), invalid jq paths (4), incompatible options (4), missing pointer
+The 29 command-line errors cover overlapping pointers (8), incompatible
+options (7), invalid pointer syntax (6), invalid jq paths (4), missing pointer
 arguments (2), and unknown options (2).
+
+## Paths
+
+Nine successful cases and two with malformed JSON use `--paths` or
+`--array-paths`. They cover arrays, objects and scalars, keys that need
+quotation marks, one pointer and several, and both notations for pointers.
+They are not included in the tables below.
 
 ## Selection methods
 
@@ -59,7 +67,8 @@ scalar and array produce no output.
 
 Each case counts once for each type it selects. Cases that select only empty
 containers or match nothing count as successes but contribute no entries to
-this matrix. The matrix counts therefore need not sum to 119.
+this matrix. The matrix counts therefore need not sum to 119,
+the number of successful cases without `--paths` or `--array-paths`.
 
 ## Malformed JSON
 

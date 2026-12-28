@@ -1,6 +1,6 @@
 [package]
 name = "json-splat"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 description = "Splat JSON arrays and objects, at the top level or as specified by JSON Pointers or jq paths, into JSON Lines, losslessly and efficiently"
 license = "MIT"

@@ -32,8 +32,13 @@ the whole document into memory; it is much faster than jq's streaming idiom:
 | object | each key-value pair as a single-key object, one per line | each key-value pair as two lines: the key, then the value | each key, one per line |
 | scalar (string, number, `true`, `false`, `null`) | nothing: it is checked and skipped | the same | nothing |
 
-With `--scalars`, alone or with `-k`, a scalar is written as itself instead of being skipped.
-`--keys` cannot be used with `-k` or `--scalars`.
+With `--scalars`, a scalar is written as itself instead of being skipped.
+
+With `--paths` or `--array-paths`, every line has the form
+[`<path><tab><value>`](#keeping-track-of-paths).
+
+Only one of `-k`, `--keys`, `--paths` and `--array-paths` can be used. `--scalars` can be
+used with any of them except `--keys`.
 
 Examples:
 
@@ -79,15 +84,21 @@ $ echo '["x"] 7 {"a": 1}' | splat --scalars
 
 ```
 splat [OPTIONS] [FILE]
-splat [OPTIONS] POINTER FILE ...
-splat [OPTIONS] -p POINTER [-p POINTER ...] [FILE ...]
+splat [OPTIONS] POINTER FILE...
+splat [OPTIONS] -p POINTER [-p POINTER]... [FILE]...
 
-  -p, --pointer POINTER  splat the values POINTER selects; may be repeated
+The pointer specifications can be interspersed with the OPTIONS.
+
+Pointers:
+  -p, --pointer POINTER  splat the values POINTER selects
+
+OPTIONS:
   -k, --kv               write each object member as two lines: the key, then the value
       --keys             write only the keys of objects; arrays and scalars produce
-                         nothing. Cannot be used with -k or --scalars
-      --scalars          write a scalar as itself instead of skipping it; may be used
-                         with -k, but not with --keys
+                         nothing. Cannot be used with --scalars
+      --paths            write the path to each item, a tab, and its value
+      --array-paths      the same, with the path as an array of keys and indices
+      --scalars          write a scalar as itself instead of skipping it
   -h, --help             show help
   -V, --version          show the version
 ```
@@ -180,6 +191,56 @@ A `.` before a bracket is optional except at the beginning, so `.a[]` and `.a.[]
   ordinary key in an object. (In a jq path, these are distinct: `[0]` and `."0"`.)
 * An index has no leading zeros, so `/01` selects nothing in an array. In an object, `01` is
   an ordinary key.
+
+## Keeping track of paths
+
+With `--paths` or `--array-paths`, every line of output has the form `<path><tab><value>`,
+where the path says where in the document the value is. The two options differ only in how
+the path is written:
+
+| Option | Path | Example |
+|---|---|---|
+| `--paths` | a [jq path](#jq-paths) | `.orders[0].items[0]` |
+| `--array-paths` | an array of keys and indices | `["orders",0,"items",0]` |
+
+For example:
+
+```
+$ cat orders.json
+{"orders": [{"id": "A", "items": ["x", "y"]}, {"id": "B", "items": {"z": 5}}]}
+
+$ splat --paths '.orders[].items' orders.json
+.orders[0].items[0]	"x"
+.orders[0].items[1]	"y"
+.orders[1].items.z	5
+
+$ splat --array-paths '.orders[].items' orders.json
+["orders",0,"items",0]	"x"
+["orders",0,"items",1]	"y"
+["orders",1,"items","z"]	5
+```
+
+The paths and values themselves never contain a tab character, so `cut -f1` extracts the
+paths, and `cut -f2` the values.
+
+A path written by `--paths` can be given to `splat` or jq to select the same value again:
+
+```
+$ jq '.orders[1].items.z' orders.json
+5
+```
+
+The output of `--array-paths` is meant for further processing. jq, for example, can read it
+as it is, and use the paths with `getpath` and `setpath`. This puts the values back in their
+places:
+
+```
+$ splat --array-paths '.orders[].items' orders.json |
+    jq -nc 'reduce inputs as $path (null; setpath($path; input))'
+{"orders":[{"items":["x","y"]},{"items":{"z":5}}]}
+```
+
+A path does not say which file, or which of several documents in a file, it refers to.
 
 ## Exploring a large document
 

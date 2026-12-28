@@ -1,7 +1,7 @@
 //! Checks the invariants listed in CORRECTNESS.md on generated documents.
 //! The generator is seeded, so every run tests the same documents.
 
-use json_splat::{splat, splat_at, ObjectMode, Options, Pointer};
+use json_splat::{check_pointers, splat, splat_at, ObjectMode, Options, Pointer};
 use std::io;
 
 const DOCUMENTS: u64 = 5_000;
@@ -247,6 +247,79 @@ impl io::Read for Pieces<'_> {
         buf[..n].copy_from_slice(&self.data[..n]);
         self.data = &self.data[n..];
         Ok(n)
+    }
+}
+
+fn splat_lines(doc: &str, mode: ObjectMode, pointer: &str) -> Vec<String> {
+    let mut options = Options::from(mode);
+    options.scalars = true;
+    let mut out = Vec::new();
+    splat_at(doc.as_bytes(), &mut out, options, &[Pointer::parse(pointer).unwrap()]).unwrap();
+    String::from_utf8(out).unwrap().split_terminator('\n').map(str::to_string).collect()
+}
+
+/// With `Paths` or `ArrayPaths`, each element, member or scalar comes with its path, and the
+/// keys and the values are exactly as in the source.
+#[test]
+fn paths() {
+    let mut rng = Rng(7);
+    for _ in 0..DOCUMENTS {
+        let values: Vec<Value> = (0..4).map(|_| rng.value(0)).collect();
+        let members: Vec<String> =
+            values.iter().map(|v| format!("{{\"x\":[0], \"k\\u0041\" : {}}}", spaced(v, &mut rng))).collect();
+        let doc = format!("[{}]", members.join(" , "));
+        let (mut dot, mut array) = (Vec::new(), Vec::new());
+        for (n, v) in values.iter().enumerate() {
+            let (d, a) = (format!(".[{n}].\"k\\u0041\""), format!("[{n},\"k\\u0041\""));
+            match v {
+                Scalar(s) => {
+                    dot.push(format!("{d}\t{s}"));
+                    array.push(format!("{a}]\t{s}"));
+                }
+                Array(items) => {
+                    for (i, x) in items.iter().enumerate() {
+                        dot.push(format!("{d}[{i}]\t{}", compact(x)));
+                        array.push(format!("{a},{i}]\t{}", compact(x)));
+                    }
+                }
+                Object(members) => {
+                    for (k, x) in members {
+                        let name = if matches!(*k, "\"a\"" | "\"b\"") { k.trim_matches('"') } else { k };
+                        dot.push(format!("{d}.{name}\t{}", compact(x)));
+                        array.push(format!("{a},{k}]\t{}", compact(x)));
+                    }
+                }
+            }
+        }
+        assert_eq!(splat_lines(&doc, ObjectMode::Paths, ".[].kA"), dot, "{doc}");
+        assert_eq!(splat_lines(&doc, ObjectMode::ArrayPaths, "/-/kA"), array, "{doc}");
+    }
+}
+
+/// Each path that `Paths` writes selects the value that it was written with.
+#[test]
+fn paths_lead_back() {
+    let mut rng = Rng(8);
+    for _ in 0..DOCUMENTS {
+        let v = rng.value(0);
+        let doc = spaced(&v, &mut rng);
+        let found = splat_lines(&doc, ObjectMode::Paths, ".");
+        for line in &found {
+            let (path, value) = line.split_once('\t').unwrap();
+            assert!(!value.contains('\t'), "{line}");
+            // If a key is repeated, its path selects the values of all occurrences.
+            let same = Pointer::parse(path).unwrap();
+            let expected: Vec<String> = found
+                .iter()
+                .map(|l| l.split_once('\t').unwrap())
+                .filter(|(p, _)| {
+                    let p = Pointer::parse(p).unwrap();
+                    check_pointers(&[same.clone(), p]).is_ok_and(|kept| kept.len() == 1)
+                })
+                .flat_map(|(_, v)| splat_lines(v, ObjectMode::Singleton, "."))
+                .collect();
+            assert_eq!(splat_lines(&doc, ObjectMode::Singleton, path), expected, "{path} in {doc}");
+        }
     }
 }
 

@@ -2,6 +2,15 @@
 
 What changed in each version of `splat`, newest first.
 
+## 0.4.3 (2026-12-28)
+
+* New options that show where each item came from. See
+  [README.md](README.md#keeping-track-of-paths) for details.
+  - `--paths` writes the path to each item, a tab, and its value. The path is a jq path such
+    as `.a[0].b`.
+  - `--array-paths` does the same, but the path is an array such as `["a",0,"b"]`, for further
+    processing with jq.
+
 ## 0.4.2 (2026-12-27)
 
 * What to splat can now also be specified by a jq path:
