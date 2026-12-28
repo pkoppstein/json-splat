@@ -490,7 +490,7 @@ null
 
 # ---- errors ----
 
-# JSONPath is not supported
+# JSONPath, which starts with $, is not supported
 %%FAIL 2 is not a JSON Pointer
 ["$.a[*]", "-"]
 {"a": [1]}
@@ -892,6 +892,137 @@ true
 ["--kv", "--scalars", "--pointer=/-/v"]
 [{"v":-0},{"other":{"x":1]}]
 -0
+
+# ---- jq paths ----
+
+# the whole document
+[".", "-"]
+[1, {"a": 2}]
+1
+{"a":2}
+
+# three ways to name a key
+["-p", ".a"]
+{"b": [0], "a": [1, 2]}
+1
+2
+
+["-p", ".\"a\""]
+{"b": [0], "a": [1, 2]}
+1
+2
+
+["-p", ".[\"a\"]"]
+{"b": [0], "a": [1, 2]}
+1
+2
+
+# Within quotation marks, / and ~ stand for themselves, and escapes are those of JSON.
+["-p", ".\"a/b\".\"~1\".\"\\u00e9 \\\"\""]
+{"a/b": {"~1": {"\u00e9 \"": [1], "é": [2]}}}
+1
+
+# Every element of an array: a "." before the bracket is optional, as in jq.
+[".a[]", "-"]
+{"a": [[1, 2], {"b": 3}, 4]}
+1
+2
+{"b":3}
+
+[".a.[]", "-"]
+{"a": [[1, 2], {"b": 3}, 4]}
+1
+2
+{"b":3}
+
+[".[].a[1].b", "-"]
+[{"a": [0, {"b": [1]}]}, {"a": []}, {"a": [0, {"b": {"c": 2}}]}]
+1
+{"c":2}
+
+# [] and [0] apply only to arrays, and names only to objects.
+["-p", ".[]"]
+{"a": [1], "-": [2]} [[3]]
+3
+
+["-p", ".[0]"]
+{"0": [1]} [[2]]
+2
+
+["-p", ".\"0\""]
+{"0": [1]} [[2]]
+1
+
+# so these two do not overlap
+["-p", ".\"0\"", "-p", ".[0]"]
+{"0": [1]} [[2]]
+1
+2
+
+# with the other options
+["-k", "-p", ".a[]"]
+{"a": [{"b": 1, "c": [2]}, [3]]}
+"b"
+1
+"c"
+[2]
+3
+
+["--keys", ".a", "-"]
+{"a": {"b": 1, "c": [2]}}
+"b"
+"c"
+
+["--scalars", "--pointer=.[].tags"]
+[{"tags": "x"}, {"tags": ["y", "z"]}]
+"x"
+"y"
+"z"
+
+# several paths, in the order of the source
+["-p", ".b[]", "-p", ".a"]
+{"a": [1], "b": [[2], {"c": 3}]}
+1
+2
+{"c":3}
+
+# the same place written in different ways counts once, even in the other notation
+["-p", ".a.b", "-p", ".[\"a\"].\"b\"", "-p", "/a/b"]
+{"a": {"b": [1]}}
+1
+
+# the rest of the input is still checked
+%%FAIL 1 invalid literal at byte 19
+[".a", "-"]
+{"a": [1], "b": [trap]}
+1
+
+%%FAIL 2 pointers ".[].x" and ".[0]" overlap
+["-p", ".[].x", "-p", ".[0]"]
+null
+
+# the two notations are compared, too
+%%FAIL 2 pointers ".[0]" and "/-" overlap
+["-p", ".[0]", "-p", "/-"]
+null
+
+# a key such as a-b must be quoted
+%%FAIL 2 expected '.', '[' or the end, found '-' at byte 2
+["-p", ".a-b"]
+null
+
+# only paths are supported, not the rest of jq
+%%FAIL 2 ".a|.b" is not a supported jq path: expected '.', '[' or the end, found '|' at byte 2
+["-p", ".a|.b"]
+null
+
+%%FAIL 2 expected ']', a string or an index such as 0 at byte 2
+[".[-1]", "-"]
+null
+
+%%FAIL 2 expected a name, a string or '[', found the end at byte 3
+[".a.", "-"]
+null
 
 # ---- command-line errors ----
 

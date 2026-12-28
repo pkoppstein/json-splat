@@ -26,8 +26,9 @@ is always kept.
 4. **Validity.** Each line is one complete JSON value. For an object, it is an object with
    a single member or, with `-k` or `--keys`, a key or a value.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
-6. **Pointers.** The output for a pointer is what `splat` would produce for each selected
-   value by itself, in the order of the source, even if several pointers are given.
+6. **Pointers.** A pointer is a JSON Pointer or a jq path. The output for a pointer is what
+   `splat` would produce for each selected value by itself, in the order of the source, even
+   if several pointers are given.
 
 Except for `--keys`, which the first does not cover, the second and third follow from the
 first and fourth together. The first is not enough by itself: the lines `[],[null` and `""]`
@@ -89,26 +90,22 @@ fails, the tests have a gap. This is repeated with many different bugs, one at a
 
 A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.1:
+and the source code of version 0.4.2:
 
 | Planted bugs | Number |
 |---|---:|
-| Caught because a test failed | 243 |
-| Caught because the tests did not finish in time | 25 |
-| Not caught | 2 |
-| Rejected by the compiler | 7 |
-| **Total** | **277** |
+| Caught because a test failed | 278 |
+| Caught because the tests did not finish in time | 26 |
+| Not caught | 1 |
+| Rejected by the compiler | 11 |
+| **Total** | **316** |
 
-The two that were not caught do not change what `splat` does. Each disables a check that
-another part of the program makes unnecessary:
-
-* In `Pointer::parse`, that an array index consists only of digits. The conversion to a
-  number, which follows, rejects anything else.
-* In `decode_string`, that `\u` is followed by four more characters. The scanner has
-  already rejected any string in which it is not.
+The one that was not caught does not change what `splat` does. It disables a check in
+`decode_string`, that `\u` is followed by four more characters, but the scanner has already
+rejected any string in which it is not.
 
 These bugs are simple ones, so the results say more about gaps in the tests than about the
-correctness of the program. To repeat the check (about 8 minutes with two processors):
+correctness of the program. To repeat the check (about 10 minutes with two processors):
 
 ```
 cargo install cargo-mutants --locked

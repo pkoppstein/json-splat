@@ -27,11 +27,18 @@ standard input) as JSON Lines, one item per line:
 
 With --scalars, alone or with -k, a scalar produces itself.
 
-A JSON Pointer (RFC 6901) such as /features selects what to splat instead of
-the top level. With one argument, it is a FILE; with two or more, the first is
-the POINTER ('' for the top level). With -p, every argument is a FILE, and -p
-may be repeated. In a pointer, '-' selects every element of an array. A pointer
-that selects nothing produces nothing.
+A POINTER selects what to splat instead of the top level. It can be written as a
+jq path or as a JSON Pointer (RFC 6901):
+
+  jq path        .     .a     .\"b c\"     .a[0]     .a[].b
+  JSON Pointer   ''    /a     /b c       /a/0      /a/-/b
+
+[] and - select every element of an array, but not the members of an object.
+Paths may need quotation marks to protect them from the shell: '.a[].b'.
+
+With one argument, it is a FILE; with two or more, the first is the POINTER
+('.' for the top level). With -p, every argument is a FILE, and -p may be
+repeated. A pointer that selects nothing produces nothing.
 
 Items are copied as written, apart from whitespace between tokens, so numbers,
 escapes and duplicate keys are kept. Several JSON values in a row are splatted
@@ -145,14 +152,14 @@ fn main() -> ExitCode {
     for t in &pointer_texts {
         let parsed = match t.to_str() {
             Some(t) => Pointer::parse(t),
-            None => Err(format!("{t:?} is not a JSON Pointer: it is not valid UTF-8")),
+            None => Err(format!("{t:?} is not a JSON Pointer or a jq path: it is not valid UTF-8")),
         };
         match parsed {
             Ok(p) => pointers.push(p),
             Err(msg) if positional_pointer => {
                 return usage_error(format!(
                     "{msg}\n(with two or more arguments, the first is the POINTER; \
-                     to splat several whole files, use: {me} '' FILE ...)"
+                     to splat several whole files, use: {me} . FILE ...)"
                 ))
             }
             Err(msg) => return usage_error(msg),

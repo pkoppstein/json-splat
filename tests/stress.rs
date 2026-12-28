@@ -212,6 +212,9 @@ fn stress() -> Result<(), Error> {
     run("a pointer of 1 million tokens: /a/a/a...", BASE + 200 * M,
         &[("{\"a\":", M), ("[5]", 1), ("}", M)], at(&"/a".repeat(M)),
         &[("5\n", 1)])?;
+    run("a jq path of 1 million tokens: .[].[].[]...", BASE + 200 * M,
+        &[("[", M), ("[5]", 1), ("]", M)], at(&".[]".repeat(M)),
+        &[("5\n", 1)])?;
     run("a pointer to a key of 20 million characters", BASE + (GROWTH + 1) * 20 * M,
         &[("{\"", 1), ("k", 20 * M), ("\":[5]}", 1)], at(&format!("/{}", "k".repeat(20 * M))),
         &[("5\n", 1)])?;

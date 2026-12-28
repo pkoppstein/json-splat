@@ -6,8 +6,9 @@
 //! string escapes and duplicate keys therefore come through exactly as
 //! written, and memory use is about one item plus the read buffer.
 //!
-//! JSON Pointers (RFC 6901) select what is splatted. As in jm, a `-` token
-//! matches every element of an array; in an object it is an ordinary key.
+//! JSON Pointers (RFC 6901) or simple jq paths select what is splatted. As in jm,
+//! a `-` token in a JSON Pointer matches every element of an array; in an object
+//! it is an ordinary key. In a jq path, `[]` matches every element of an array.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -68,32 +69,58 @@ impl From<io::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 // ---------------------------------------------------------------------------
-// JSON Pointers
+// Pointers: JSON Pointers and jq paths
 
-/// One reference token of a pointer, with `~1` and `~0` already decoded.
+/// Which elements of an array a token selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Elements {
+    None,
+    One(usize),
+    All,
+}
+
+/// One step of a pointer: the object key it selects, if any, and the array elements.
+/// In a JSON Pointer, `0` and `-` select both: which one applies depends on the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Token {
-    bytes: Vec<u8>,
-    /// The array index this token denotes, if it is one ("0", or digits without a leading 0).
-    index: Option<usize>,
+    key: Option<Vec<u8>>,
+    elements: Elements,
 }
 
 impl Token {
-    fn is_dash(&self) -> bool {
-        self.bytes == b"-"
+    fn key(key: Vec<u8>) -> Token {
+        Token { key: Some(key), elements: Elements::None }
     }
     fn matches_index(&self, i: usize) -> bool {
-        self.is_dash() || self.index == Some(i)
+        self.elements == Elements::All || self.elements == Elements::One(i)
     }
     /// Could the two tokens select the same place in some document?
     fn compatible(&self, other: &Token) -> bool {
-        self == other
-            || (self.is_dash() && other.index.is_some())
-            || (other.is_dash() && self.index.is_some())
+        let same_element = match (self.elements, other.elements) {
+            (Elements::None, _) | (_, Elements::None) => false,
+            (Elements::One(i), Elements::One(j)) => i == j,
+            _ => true,
+        };
+        same_element || (self.key.is_some() && self.key == other.key)
     }
 }
 
-/// A JSON Pointer (RFC 6901), e.g. `/features` or `/a~1b/0`; `""` is the whole document.
+/// The element that `text` denotes, if it is "0" or digits without a leading 0.
+/// No array has an element whose index is too large for a `usize`.
+fn element(text: &[u8]) -> Elements {
+    match text {
+        b"0" | [b'1'..=b'9', ..] => {
+            let n = std::str::from_utf8(text).ok().and_then(|s| s.parse().ok());
+            n.map_or(Elements::None, Elements::One)
+        }
+        _ => Elements::None,
+    }
+}
+
+/// Where in a document to splat, as given by a JSON Pointer (RFC 6901) or a jq path.
+///
+/// * JSON Pointers: `/features`, `/a~1b/0`, `/a/-/b`; `""` is the whole document.
+/// * jq paths: `.features`, `."a/b"[0]`, `.a[].b`; `.` is the whole document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pointer {
     text: String,
@@ -106,38 +133,21 @@ impl Pointer {
         Pointer { text: String::new(), tokens: Vec::new() }
     }
 
-    /// Parse a pointer; it must be empty or start with `/`, and every `~` must be `~0` or `~1`.
+    /// Parse a JSON Pointer or a jq path. A JSON Pointer is empty or starts with `/`, and a
+    /// jq path starts with `.`, so it is always clear which one is meant.
     pub fn parse(text: &str) -> std::result::Result<Pointer, String> {
-        if text.is_empty() {
-            return Ok(Pointer::root());
-        }
-        let Some(rest) = text.strip_prefix('/') else {
-            return Err(format!("{text:?} is not a JSON Pointer: it must be empty or start with '/'"));
-        };
-        let mut tokens = Vec::new();
-        for raw in rest.split('/') {
-            let mut bytes = Vec::with_capacity(raw.len());
-            let mut it = raw.bytes();
-            while let Some(b) = it.next() {
-                if b == b'~' {
-                    match it.next() {
-                        Some(b'0') => bytes.push(b'~'),
-                        Some(b'1') => bytes.push(b'/'),
-                        _ => return Err(format!("{text:?} is not a JSON Pointer: '~' must be followed by 0 or 1")),
-                    }
-                } else {
-                    bytes.push(b);
-                }
+        let tokens = match text.as_bytes().first() {
+            None => Vec::new(),
+            Some(b'/') => json_pointer(text)?,
+            Some(b'.') => jq_path(text).map_err(|e| {
+                format!("{text:?} is not a supported jq path: {e}\n(a path consists of .name, .\"any key\", [N] and [])")
+            })?,
+            _ => {
+                return Err(format!(
+                    "{text:?} is not a JSON Pointer or a jq path: it must be empty or start with '/' or '.'"
+                ))
             }
-            let index = match bytes.as_slice() {
-                b"0" => Some(0),
-                [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit) => {
-                    std::str::from_utf8(&bytes).ok().and_then(|s| s.parse().ok())
-                }
-                _ => None,
-            };
-            tokens.push(Token { bytes, index });
-        }
+        };
         Ok(Pointer { text: text.to_string(), tokens })
     }
 
@@ -149,6 +159,90 @@ impl Pointer {
     fn covers(&self, other: &Pointer) -> bool {
         self.tokens.len() <= other.tokens.len()
             && self.tokens.iter().zip(&other.tokens).all(|(a, b)| a.compatible(b))
+    }
+}
+
+/// The tokens of a JSON Pointer that starts with `/`; every `~` must be `~0` or `~1`.
+fn json_pointer(text: &str) -> std::result::Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    for raw in text[1..].split('/') {
+        let mut key = Vec::with_capacity(raw.len());
+        let mut it = raw.bytes();
+        while let Some(b) = it.next() {
+            if b == b'~' {
+                match it.next() {
+                    Some(b'0') => key.push(b'~'),
+                    Some(b'1') => key.push(b'/'),
+                    _ => return Err(format!("{text:?} is not a JSON Pointer: '~' must be followed by 0 or 1")),
+                }
+            } else {
+                key.push(b);
+            }
+        }
+        let elements = if key == b"-" { Elements::All } else { element(&key) };
+        tokens.push(Token { key: Some(key), elements });
+    }
+    Ok(tokens)
+}
+
+/// The tokens of a jq path that starts with `.`, such as `.a."b c"[0].d[]`. As in jq, a `.`
+/// before `[` is optional, except at the beginning, and `["a"]` means the same as `."a"`.
+fn jq_path(text: &str) -> Result<Vec<Token>> {
+    let mut s = Scanner::new(text.as_bytes());
+    let mut tokens = Vec::new();
+    s.expect(b'.')?;
+    if s.peek()?.is_none() {
+        return Ok(tokens);
+    }
+    let mut after_dot = true;
+    loop {
+        let mut item = Out::new(true);
+        let next = s.peek()?;
+        match next {
+            Some(b'[') => {
+                s.pos += 1;
+                tokens.push(match s.peek()? {
+                    Some(b']') => Token { key: None, elements: Elements::All },
+                    Some(b'"') => {
+                        s.pos += 1;
+                        s.string(&mut item)?;
+                        Token::key(decode_string(&item.buf))
+                    }
+                    Some(b'0'..=b'9') => {
+                        s.digits(&mut item)?;
+                        if item.buf[0] == b'0' && item.buf.len() > 1 {
+                            return s.err("an index must not have a leading 0");
+                        }
+                        Token { key: None, elements: element(&item.buf) }
+                    }
+                    _ => return s.err("expected ']', a string or an index such as 0"),
+                });
+                s.expect(b']')?;
+            }
+            Some(b'"') if after_dot => {
+                s.pos += 1;
+                s.string(&mut item)?;
+                tokens.push(Token::key(decode_string(&item.buf)));
+            }
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') if after_dot => {
+                while let Some(c @ (b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'0'..=b'9')) = s.peek()? {
+                    item.push(c);
+                    s.pos += 1;
+                }
+                tokens.push(Token::key(item.buf));
+            }
+            Some(b'.') if !after_dot => {
+                s.pos += 1;
+                after_dot = true;
+                continue;
+            }
+            None if !after_dot => return Ok(tokens),
+            _ => {
+                let want = if after_dot { "a name, a string or '['" } else { "'.', '[' or the end" };
+                return s.err(format!("expected {want}, found {}", next.map_or("the end".into(), show)));
+            }
+        }
+        after_dot = false;
     }
 }
 
@@ -181,15 +275,20 @@ struct Out {
     on: bool,
 }
 
+// The small functions marked `inline(always)`, here and in `Scanner`, are called for nearly
+// every byte or token. Left to itself, the compiler sometimes stops inlining one of them after
+// an unrelated change elsewhere, and splat is then about 20% slower.
 impl Out {
     fn new(on: bool) -> Self {
         Out { buf: Vec::new(), on }
     }
+    #[inline(always)]
     fn push(&mut self, b: u8) {
         if self.on {
             self.buf.push(b);
         }
     }
+    #[inline(always)]
     fn extend(&mut self, s: &[u8]) {
         if self.on {
             self.buf.extend_from_slice(s);
@@ -205,11 +304,13 @@ struct Scanner<R> {
     len: usize,
     /// Offset in the input of `buf[0]`.
     base: u64,
+    /// The input has ended. It must not be read again: a terminal would wait for more.
+    ended: bool,
 }
 
 impl<R: Read> Scanner<R> {
     fn new(inner: R) -> Self {
-        Scanner { inner, buf: vec![0; 1 << 16].into_boxed_slice(), pos: 0, len: 0, base: 0 }
+        Scanner { inner, buf: vec![0; 1 << 16].into_boxed_slice(), pos: 0, len: 0, base: 0, ended: false }
     }
 
     fn offset(&self) -> u64 {
@@ -221,17 +322,28 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Refill the buffer if it is used up; return false at end of input.
+    #[inline(always)]
     fn fill(&mut self) -> Result<bool> {
         if self.pos < self.len {
             return Ok(true);
         }
+        self.refill()
+    }
+
+    /// Replace the used-up buffer. This is rare, and is kept apart so that `fill` stays small.
+    #[inline(never)]
+    fn refill(&mut self) -> Result<bool> {
         self.base += self.len as u64;
         self.pos = 0;
         self.len = 0;
+        if self.ended {
+            return Ok(false);
+        }
         loop {
             match self.inner.read(&mut self.buf) {
                 Ok(n) => {
                     self.len = n;
+                    self.ended = n == 0;
                     return Ok(n > 0);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -240,11 +352,13 @@ impl<R: Read> Scanner<R> {
         }
     }
 
+    #[inline(always)]
     fn peek(&mut self) -> Result<Option<u8>> {
         Ok(if self.fill()? { Some(self.buf[self.pos]) } else { None })
     }
 
     /// The next byte; end of input is an error.
+    #[inline(always)]
     fn next(&mut self) -> Result<u8> {
         match self.peek()? {
             Some(b) => {
@@ -679,7 +793,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                 let name = decode_string(&self.key.buf);
                 self.s.skip_ws()?;
                 self.s.expect(b':')?;
-                advance(&frame.active, |t| t.bytes == name)
+                advance(&frame.active, |t| t.key.as_ref() == Some(&name))
             };
             if next.is_empty() {
                 self.s.value(&mut self.skip)?;
@@ -949,12 +1063,61 @@ mod tests {
     fn pointer_parsing() {
         assert!(Pointer::parse("").unwrap().tokens.is_empty());
         let p = Pointer::parse("/a~1b/~0c/0/01/-/").unwrap();
-        let t: Vec<&[u8]> = p.tokens.iter().map(|t| t.bytes.as_slice()).collect();
+        let t: Vec<&[u8]> = p.tokens.iter().map(|t| t.key.as_deref().unwrap()).collect();
         assert_eq!(t, [&b"a/b"[..], b"~c", b"0", b"01", b"-", b""]);
-        assert_eq!(p.tokens[2].index, Some(0));
-        assert_eq!(p.tokens[3].index, None); // leading zero: not an index
+        assert_eq!(p.tokens[2].elements, Elements::One(0));
+        assert_eq!(p.tokens[3].elements, Elements::None); // leading zero: not an index
         for bad in ["a", "features", "/a~2", "/a~"] {
             assert!(Pointer::parse(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn jq_path_parsing() {
+        let tokens = |s: &str| Pointer::parse(s).unwrap().tokens;
+        let key = |s: &str| Token::key(s.into());
+        let at = |elements| Token { key: None, elements };
+        assert_eq!(tokens("."), []);
+        assert_eq!(tokens("._a1.B"), [key("_a1"), key("B")]);
+        let want = [key("a"), at(Elements::All), key("b/~\"\u{e9}"), at(Elements::One(10)), at(Elements::One(0))];
+        assert_eq!(tokens(r#".a[]."b/~\"\u00e9"[10][0]"#), want);
+        assert_eq!(tokens(r#".["a"].[].["b\/~\"é"].[10].[0]"#), want);
+        assert_eq!(tokens(".[99999999999999999999999]"), [at(Elements::None)]); // selects nothing
+        for bad in [
+            "..", ".a.", ".a..b", ". a", ".a ", ".a b", ".a|.b", ".a-b", ".é", ".1", ".-", ".a?", ".a/b", ".[",
+            ".[]]", ".[0", ".[01]", ".[00]", ".[-1]", ".[1.5]", ".[0:2]", ".[a]", ".[ 0]", ".[\"a\"", ".\"a", ".\"\\(1)\"",
+            ".a\"b\"", ".\"a\"b", ".[]a", "a.b", "[0]", "\"a\"", " .a", "$.a",
+        ] {
+            assert!(Pointer::parse(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn jq_path_tokens_depend_on_the_type() {
+        assert_eq!(at("[[1],[2]]", &[".[]"]), "1\n2\n");
+        assert_eq!(at("[[1],[2]]", &[".[1]"]), "2\n");
+        assert_eq!(at("[[1],[2]]", &[".\"1\""]), "");
+        assert_eq!(at("[[1],[2]]", &[".\"-\""]), "");
+        let doc = "{\"-\":[1],\"0\":[2],\"\":[3]}";
+        assert_eq!(at(doc, &[".[]"]), "");
+        assert_eq!(at(doc, &[".[0]"]), "");
+        assert_eq!(at(doc, &[".\"-\""]), "1\n");
+        assert_eq!(at(doc, &[".\"0\""]), "2\n");
+        assert_eq!(at(doc, &[".\"\""]), "3\n");
+    }
+
+    #[test]
+    fn overlapping_jq_paths() {
+        let check = |a: &str, b: &str| check_pointers(&[Pointer::parse(a).unwrap(), Pointer::parse(b).unwrap()]);
+        for (a, b) in [(".", ".a"), (".a", ".a.b"), (".[]", ".[0]"), (".[].x", ".[0].x"), (".[0]", "/0"), (".[]", "/0"), (".\"-\"", "/-")] {
+            assert!(check(a, b).is_err(), "{a} {b}");
+            assert!(check(b, a).is_err(), "{b} {a}");
+        }
+        for (a, b) in [(".a", ".b"), (".[0]", ".[1]"), (".[0]", ".\"0\""), (".[]", ".\"-\""), (".[].x", ".[0].y"), (".[]", "/x")] {
+            assert_eq!(check(a, b).unwrap().len(), 2, "{a} {b}");
+        }
+        for (a, b) in [(".a", ".[\"a\"]"), (".", ""), (".a[0]", ".a.[0]"), (".a", "/a")] {
+            assert_eq!(check(a, b).unwrap().len(), 1, "{a} {b}");
         }
     }
 

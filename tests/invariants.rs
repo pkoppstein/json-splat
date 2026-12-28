@@ -154,7 +154,9 @@ fn pointer_output_is_the_selected_values_output() {
         let mut expected = lines(&pv, ObjectMode::Singleton);
         for (doc, pointers) in [
             (format!("{{\"x\":{pw},\"y\":[{pw}, {pv}]}}"), vec!["/y/1"]),
+            (format!("{{\"x\":{pw},\"y\":[{pw}, {pv}]}}"), vec![".y[1]"]),
             (format!("[[{pw}],{{\"k\":{pv}}}]"), vec!["/-/k"]),
+            (format!("[[{pw}],{{\"k\":{pv}}}]"), vec![".[].k"]),
         ] {
             let ps: Vec<Pointer> = pointers.iter().map(|p| Pointer::parse(p).unwrap()).collect();
             let mut out = Vec::new();
@@ -245,6 +247,36 @@ impl io::Read for Pieces<'_> {
         buf[..n].copy_from_slice(&self.data[..n]);
         self.data = &self.data[n..];
         Ok(n)
+    }
+}
+
+/// Like a terminal at which ^D is typed after `text`: it can be read again after the end.
+struct Terminal<'a> {
+    text: &'a [u8],
+    ends: usize,
+}
+impl io::Read for Terminal<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.text.is_empty() {
+            self.ends += 1;
+            assert_eq!(self.ends, 1, "read again after the end");
+        }
+        let n = self.text.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.text[..n]);
+        self.text = &self.text[n..];
+        Ok(n)
+    }
+}
+
+/// The end of the input is final, whether or not it comes at a suitable place.
+#[test]
+fn nothing_is_read_after_the_end() {
+    let doc = "[1, {\"a\": [true, \"x\"]}] {\"b\": 2} 34\n";
+    for cut in 0..=doc.len() {
+        for pointer in [".", ".[1].a", ".b"] {
+            let input = Terminal { text: &doc.as_bytes()[..cut], ends: 0 };
+            let _ = splat_at(input, &mut Vec::new(), ObjectMode::Singleton, &[Pointer::parse(pointer).unwrap()]);
+        }
     }
 }
 

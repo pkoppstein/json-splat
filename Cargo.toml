@@ -1,8 +1,8 @@
 [package]
 name = "json-splat"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
-description = "Splat JSON arrays and objects, at the top level or as specified by JSON Pointers, into JSON Lines, losslessly and efficiently"
+description = "Splat JSON arrays and objects, at the top level or as specified by JSON Pointers or jq paths, into JSON Lines, losslessly and efficiently"
 license = "MIT"
 readme = "README.md"
 keywords = ["json", "jsonl", "json-pointer", "memory-efficient", "streaming"]

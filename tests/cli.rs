@@ -79,11 +79,11 @@ fn several_files_without_pointer_is_an_error_with_a_hint() {
     let o = run(&["small.json", "other.json"], "");
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(stdout(&o), "");
-    assert!(stderr(&o).contains("splat '' FILE"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("splat . FILE"), "{}", stderr(&o));
     // but the hint would be wrong for a pointer given with -p
     let o = run(&["-p", "small.json", "other.json"], "");
     assert_eq!(o.status.code(), Some(2));
-    assert!(!stderr(&o).contains("splat '' FILE"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("splat . FILE"), "{}", stderr(&o));
 }
 
 #[test]

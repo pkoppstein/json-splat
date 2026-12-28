@@ -7,7 +7,8 @@ whether the `--kv` option is specified.  Other options modify this
 behavior.
 
 By default, only the top-level value of each JSON document is selected; in general, values
-to be splatted can be specified using [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901).
+to be splatted can be specified using jq paths such as `.a[].b`, or
+[JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901) such as `/a/-/b`.
 
 The program is useful for JSON files that are too large to load comfortably:
 memory use stays at about one item, however big the input.
@@ -105,53 +106,80 @@ of a file or of standard input is skipped.
 
 ## Selecting what to splat
 
-[JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901) can be used to
-specify which value or values to splat inside each input document:
+A POINTER specifies which value or values to splat inside each input document:
 
 ```
-$ splat /features citylots.json         # each element of the "features" array
-$ splat /features - < citylots.json     # the same, from standard input
-$ splat -p /features citylots.json      # the same, with -p
+$ splat .features citylots.json         # each element of the "features" array
+$ splat .features - < citylots.json     # the same, from standard input
+$ splat -p .features citylots.json      # the same, with -p
 ```
 
-* With one argument, it is a FILE. With two or more, the first is the POINTER, so to
-  splat several whole files use `''`, the pointer to the whole document:
-  `splat '' a.json b.json`.
-* With `-p`, every argument is a FILE. `-p` may be repeated; the selected values are
+Pointers can be written in either of two notations, which may both be used:
+
+| jq path | [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) | Values that are splatted |
+|---|---|---|
+| `.` | the empty string | the whole document |
+| `.a` or `."a"` or `.["a"]` | `/a` | the value of the key `a` |
+| `."b c/d"` | `/b c~1d` | the value of the key `b c/d` |
+| `.a[0]` | `/a/0` | the first element of the array at `a` |
+| `.[]` | `/-` | each element of the top-level array, by itself |
+| `.a[].b` | `/a/-/b` | the value of `b` in each element of the array at `a` |
+
+`splat` tells them apart by the first character.
+
+* Without `-p`, a single argument is a FILE; if there are two or more, the first is the POINTER.
+* When reading from standard input, either specify each pointer with `-p`, or give `-` as the
+  FILE, e.g. `cat a.json | splat -p '.[]'` or `cat a.json | splat '.[]' -`
+* We suggest using `.` to specify splatting the whole document, e.g.: `splat . a.json b.json`
+* With `-p`, every argument is a FILE.
+* `-p` may be repeated; the selected values are
   splatted in the order they occur in the input. Pointers that overlap (one could select
   a value inside, or the same as, the other's) are rejected.
-* The token `-`, when applied to an array, iterates over it: each element is selected in
-  turn. For an object, `-` is an ordinary key, as in RFC 6901. Each selected value is
-  then splatted by itself. The following table shows, in jq's notation, which values are
-  splatted, assuming that each `-` is applied to an array:
-
-  | Pointer | Values that are splatted |
-  | --- | --- |
-  | `/a` | `.a` |
-  | `/-` | `.[]` |
-  | `/a/-` | `.a[]` |
-  | `/-/tags` | `.[].tags` |
-
-* Keys are compared character by character, after decoding escapes such as `\u00e9`. As
-  RFC 6901 specifies, there is no Unicode normalization: `é` as a single character does
-  not match `e` followed by a combining accent.
+* `.[]` and `/-` iterate over arrays only: each element is selected in turn, and then
+  splatted by itself. In this, `splat` differs from jq, whose `.[]` also iterates over the
+  values of an object; here, `[]` applied to an object selects nothing.
+* Keys are compared character by character, after decoding escapes such as `\u00e9`. There
+  is no Unicode normalization: `é` as a single character does not match `e` followed by a
+  combining accent.
 * If a key occurs more than once, every occurrence is followed.
-* Array indices count from 0 and have no leading zeros, so `/0` selects the first element of
-  an array, but `/01` selects nothing. For an object, `01` is an ordinary key.
+* Array indices count from 0.
 * It is not an error if a pointer selects nothing, whether because a key or an index is
-  missing, or because a value is of another type: for example, when `/a` is applied to an
-  array, or `/a/b` to `{"a": 5}`. There is then no output for that pointer, and the exit
+  missing, or because a value is of another type: for example, when `.a` is applied to an
+  array, or `.a.b` to `{"a": 5}`. There is then no output for that pointer, and the exit
   status is still 0.
 * A selected scalar is skipped except that with `--scalars`, it is written instead, so
   nothing is lost if, say,
-  `tags` is sometimes an array and sometimes a single string:
+  the value associated with a key is sometimes an array and sometimes a single string:
 
   ```
-  $ echo '[{"tags": "x"}, {"tags": ["y", "z"]}]' | splat --scalars -p /-/tags
+  $ echo '[{"tags": "x"}, {"tags": ["y", "z"]}]' | splat --scalars -p '.[].tags'
   "x"
   "y"
   "z"
   ```
+
+### jq paths
+
+The paths that `splat` accepts are also paths in jq (version 1.7 or later): a `.` by itself,
+or any sequence of `.name`, `."any key"`, `["any key"]`, `[N]` and `[]` that starts with `.`.
+A `.` before a bracket is optional except at the beginning, so `.a[]` and `.a.[]` mean the same.
+
+* A name without quotation marks consists of ASCII letters, digits and `_`, and does not
+  begin with a digit. Other keys must be quoted, as in `."first-name"`.
+* Between quotation marks, a key is written as in JSON, so `"` is `\"` and `\` is `\\`.
+* Nothing else in jq is supported: no `|`, `?`, slices, negative indices, or spaces outside
+  quotation marks.
+* A path that contains brackets or quotation marks should be protected from the shell. In
+  bash, zsh and most other Unix shells, single quotes will do: `splat '.a[]' file.json`
+
+### JSON Pointers
+
+* In a key, `~` is written `~0`, and `/` is written `~1`.
+* A pointer does not say whether a number is an index or a key: `/0` selects the first
+  element of an array, or the value of the key `0` in an object. Similarly, `-` is an
+  ordinary key in an object. (In a jq path, these are distinct: `[0]` and `."0"`.)
+* An index has no leading zeros, so `/01` selects nothing in an array. In an object, `01` is
+  an ordinary key.
 
 ## Exploring a large document
 
@@ -164,7 +192,7 @@ $ splat --keys citylots.json
 "type"
 "features"
 
-$ splat --keys /features/- citylots.json | sort | uniq -c
+$ splat --keys '.features[]' citylots.json | sort | uniq -c
  206560 "geometry"
  206560 "properties"
  206560 "type"
@@ -175,7 +203,7 @@ For more detail, the items can be piped to
 structural schema from them without having to hold them all in memory:
 
 ```
-splat /features citylots.json | jq -n 'include "schema" {search: "."}; schema(inputs)'
+splat .features citylots.json | jq -n 'include "schema" {search: "."}; schema(inputs)'
 ```
 
 This assumes that `schema.jq` is in the current directory.
@@ -236,6 +264,8 @@ cargo install --path . --locked
 This installs the command `splat`. The package is named `json-splat` because `splat` is
 already taken on crates.io.
 
+See [NEWS.md](NEWS.md) for summaries of the changes each version introduced.
+
 ## Tests
 
 ```
@@ -257,6 +287,7 @@ and how conformance is tested.
 
 ## Acknowledgements
 
+* Stephen Dolan and the authors of [jq](https://jqlang.org/).
 * Pointers follow [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) (JavaScript Object
   Notation (JSON) Pointer, April 2013).
 * The use of `-` as a wildcard matching every array index comes from
