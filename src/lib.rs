@@ -30,6 +30,22 @@ pub enum ObjectMode {
     Paths,
     /// The same as `Paths`, but the path is a JSON array such as `["a",0,"b c"]`.
     ArrayPaths,
+    /// One CSV row for each element of an array, which must itself be an array.
+    /// Strings are decoded and always quoted, `null` is an empty field, and a nested array or
+    /// object is a quoted field that contains its JSON text. An object is an error.
+    Csv,
+}
+
+/// Add `text` to `out` as a quoted CSV field.
+fn quote(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'"');
+    for &b in text {
+        if b == b'"' {
+            out.push(b'"');
+        }
+        out.push(b);
+    }
+    out.push(b'"');
 }
 
 impl ObjectMode {
@@ -64,6 +80,12 @@ pub struct Report {
     pub items: u64,
     /// For each pointer, in the order given, what it selected.
     pub selected: Vec<Selected>,
+    /// With [`ObjectMode::Csv`], how many values the first row has.
+    pub first_length: u64,
+    /// With [`ObjectMode::Csv`], how many rows differ in length from the first.
+    pub ragged: u64,
+    /// The number of the first such row, counting from 1, or 0 if there is none.
+    pub first_ragged: u64,
 }
 
 /// What a pointer selected.
@@ -468,6 +490,7 @@ impl<R: Read> Scanner<R> {
         Ok(())
     }
 
+    #[inline(always)]
     fn skip_ws(&mut self) -> Result<()> {
         while self.fill()? {
             while self.pos < self.len {
@@ -545,6 +568,7 @@ impl<R: Read> Scanner<R> {
         }
     }
 
+    #[inline(always)]
     fn digits(&mut self, out: &mut Out) -> Result<usize> {
         let mut n = 0;
         while let Some(b @ b'0'..=b'9') = self.peek()? {
@@ -556,6 +580,7 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Copy a number to `out`, checking it against the JSON grammar.
+    #[inline(always)]
     fn number(&mut self, out: &mut Out) -> Result<()> {
         if self.peek()? == Some(b'-') {
             out.push(b'-');
@@ -934,6 +959,83 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
     }
 
+    /// Write the elements of the array that starts here as CSV rows. This is kept apart from
+    /// `here`, so as not to slow down the other modes.
+    #[inline(never)]
+    fn csv_rows(&mut self) -> Result<()> {
+        self.s.expect(b'[')?;
+        if self.s.empty(b']')? {
+            self.empty = true;
+            return Ok(());
+        }
+        loop {
+            self.item.buf.clear();
+            let length = self.csv_row()?;
+            self.item.buf.push(b'\n');
+            let more = self.s.separator(b']')?;
+            self.w.write_all(&self.item.buf)?;
+            self.note_length(length);
+            self.report.items += 1;
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Note the length of a CSV row that has just been written, but not yet counted.
+    fn note_length(&mut self, length: u64) {
+        let r = &mut self.report;
+        if r.items == 0 {
+            r.first_length = length;
+        } else if length != r.first_length {
+            r.ragged += 1;
+            if r.ragged == 1 {
+                r.first_ragged = r.items + 1;
+            }
+        }
+    }
+
+    /// Turn the array that starts here into a CSV row in `item`, without the line break, and
+    /// return how many values it has.
+    fn csv_row(&mut self) -> Result<u64> {
+        self.s.skip_ws()?;
+        if self.s.peek()? != Some(b'[') {
+            return self.s.err("a CSV row must be an array");
+        }
+        self.s.pos += 1;
+        if self.s.empty(b']')? {
+            return Ok(0);
+        }
+        let mut length = 0;
+        loop {
+            length += 1;
+            self.s.skip_ws()?;
+            match self.s.peek()? {
+                Some(b'"') => {
+                    self.s.pos += 1;
+                    self.key.buf.clear();
+                    self.s.string(&mut self.key)?;
+                    if self.key.buf.contains(&b'\\') {
+                        quote(&mut self.item.buf, &decode_string(&self.key.buf));
+                    } else {
+                        self.item.buf.extend_from_slice(&self.key.buf); // it contains no quotes
+                    }
+                }
+                Some(b'[' | b'{') => {
+                    self.key.buf.clear();
+                    self.s.value(&mut self.key)?;
+                    quote(&mut self.item.buf, &self.key.buf);
+                }
+                Some(b'n') => self.s.value(&mut self.skip)?,
+                _ => self.s.value(&mut self.item)?,
+            }
+            if !self.s.separator(b']')? {
+                return Ok(length);
+            }
+            self.item.buf.push(b',');
+        }
+    }
+
     /// Complete the path at the beginning of `item`. The value comes next.
     fn end_path(&mut self, array_path: bool) {
         self.item.buf.extend_from_slice(if array_path { b"]\t" } else { b"\t" });
@@ -1018,7 +1120,13 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
             }
         }
         self.empty = false;
-        self.here()?;
+        match self.options.mode {
+            ObjectMode::Csv if first == Some(b'{') => {
+                return self.s.err("a CSV row must be an element of an array, but this is an object");
+            }
+            ObjectMode::Csv => self.csv_rows()?,
+            _ => self.here()?,
+        }
         self.report.selected[id].empty += u64::from(self.empty);
         Ok(())
     }

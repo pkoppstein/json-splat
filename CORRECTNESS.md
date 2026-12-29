@@ -16,15 +16,15 @@ is always kept.
 1. **Reconstruction.** For an array, `[`, the output lines joined by `,`, and `]` together
    are the source, byte for byte, minus whitespace. The same is true of an object if the
    outer braces of each line are dropped and `{` and `}` are used; and with `-k`, if each
-   key line is joined to its value line by `:`. (For `--paths` and `--array-paths`, see 7.)
+   key line is joined to its value line by `:`. (For `--paths` and `--array-paths`, see 7; for `--csv`, see 8.)
 2. **Count.** An array of *n* elements produces exactly *n* lines. An object of *n* members
    produces *n* lines, or 2*n* with `-k`. Repeated keys count as separate members.
    With `--keys`, an object produces the *n* key lines that `-k` would write, and nothing
    else; an array produces nothing.
 3. **Order.** Lines are in the order of the source. In particular, an object's keys are
    never sorted or merged.
-4. **Validity.** Except with `--paths` and `--array-paths`, each line is one complete JSON
-   value. For an object, it is an object with a single member or, with `-k` or `--keys`, a key
+4. **Validity.** Except with `--paths`, `--array-paths` and `--csv`, each line is one
+   complete JSON value. For an object, it is an object with a single member or, with `-k` or `--keys`, a key
    or a value.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
 6. **Pointers.** A pointer is a JSON Pointer or a jq path. The output for a pointer is what
@@ -37,6 +37,12 @@ is always kept.
    No line contains any other tab. With `--array-paths`, the path is a JSON array. With
    `--paths`, it is a jq path that `splat` accepts as a pointer, and it selects the value on
    the same line. If a key is repeated in an object, its path selects all of its values.
+8. **CSV.** With `--csv`, there is one row, ended by a line feed, for each element of a selected
+   array, and one field for each value in that element, except that `[]` gives an empty line, as
+   `[null]` does. Reading the rows as CSV gives back the text of every string; every number,
+   `true` and `false` as in the source; and the JSON text, minus whitespace, of every nested
+   array or object. An empty field without quotation marks is `null`. What is said above of
+   lines applies to rows, since a string may contain line breaks.
 
 `--verbose` adds messages to standard error, and makes no other difference.
 
@@ -57,7 +63,8 @@ input is cut short there, what is left of it is written.)
 * A UTF-8 byte order mark at the beginning of the input is skipped, as RFC 8259 allows.
 * Strings are not checked for valid UTF-8. Invalid bytes are copied unchanged, so a line
   is only as valid as its source in that respect. The same goes for unpaired surrogates
-  such as `"\ud800"`. A path that contains invalid bytes cannot be used as a pointer.
+  such as `"\ud800"`, except that with `--csv`, one that is in a string, but not in a nested
+  value, becomes U+FFFD. A path that contains invalid bytes cannot be used as a pointer.
 
 ## Resources
 
@@ -75,11 +82,20 @@ input is cut short there, what is left of it is written.)
 
 ## Tests
 
-`cargo test --release` runs them all except the stress tests. Those take about half a minute,
+`cargo test --release` runs them all except two. The stress tests take about half a minute,
 and run only on request:
 
 ```
 cargo test --release --test stress -- --ignored
+```
+
+If [DuckDB](https://duckdb.org/) is installed, the following command
+will check that the invocation of duckdb's read_csv() as shown in
+README.md reads the output of `--csv` correctly. It takes about 20
+seconds:
+
+```
+cargo test --release --test duckdb -- --ignored --nocapture
 ```
 
 | File | What it tests |
@@ -88,6 +104,7 @@ cargo test --release --test stress -- --ignored
 | `tests/invariants.rs` | the invariants above, on thousands of generated documents; also that it makes no difference how the input is delivered or where the end of the input buffer falls |
 | `tests/cli.rs` | the command with files, pipes and unusual arguments; its data is in `tests/data/` |
 | `tests/stress.rs` | the claims under "Resources", with enormous inputs, very deep nesting and very long pointers. The input is generated as it is read, and each case runs in a sandbox: a memory allocator that enforces a limit, which is 100 KB unless an item, the nesting or the pointer is itself enormous |
+| `tests/duckdb.rs` | that DuckDB reads the output of `--csv` exactly, on 300 files full of awkward strings |
 | `src/lib.rs` | the parts: scanning, pointers, error positions, stack use |
 
 [COVERAGE.md](COVERAGE.md) shows which combinations of options, kinds of pointer and types
@@ -101,22 +118,22 @@ fails, the tests have a gap. This is repeated with many different bugs, one at a
 
 A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.4:
+and the source code of version 0.4.5:
 
 | Planted bugs | Number |
 |---|---:|
-| Caught because a test failed | 368 |
-| Caught because the tests did not finish in time | 26 |
+| Caught because a test failed | 407 |
+| Caught because the tests did not finish in time | 28 |
 | Not caught | 1 |
 | Rejected by the compiler | 9 |
-| **Total** | **404** |
+| **Total** | **445** |
 
 The one that was not caught does not change what `splat` does. It disables a check in
 `decode_string`, that `\u` is followed by four more characters, but the scanner has already
 rejected any string in which it is not.
 
 These bugs are simple ones, so the results say more about gaps in the tests than about the
-correctness of the program. To repeat the check (about 11 minutes with two processors):
+correctness of the program. To repeat the check (about 12 minutes with two processors):
 
 ```
 cargo install cargo-mutants --locked

@@ -61,12 +61,14 @@ OPTIONS:
                          nothing. Cannot be used with --scalars
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
+      --csv              write each element of an array, which must itself be an array,
+                         as a CSV row. Cannot be used with --scalars
       --scalars          write a scalar as itself instead of skipping it
   -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show this help
   -V, --version          show the version
 
-Only one of -k, --keys, --paths and --array-paths can be used.
+Only one of -k, --keys, --paths, --array-paths and --csv can be used.
 "
     )
 }
@@ -83,6 +85,7 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
         out.push("there are no JSON values in the input".into());
     }
     let keys_only = options.mode == ObjectMode::Keys;
+    let csv = options.mode == ObjectMode::Csv;
     for (pointer, selected) in pointers.iter().zip(&report.selected) {
         let name = match pointer.as_str() {
             "" | "." => "top level",
@@ -92,7 +95,7 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
             out.push(format!("{name}: selected nothing: {why}"));
         }
         if selected.scalars > 0 && !options.scalars {
-            let hint = if keys_only { "" } else { " (use --scalars to write scalars)" };
+            let hint = if keys_only || csv { "" } else { " (use --scalars to write scalars)" };
             out.push(format!("{name}: {} skipped{hint}", count(selected.scalars, "scalar")));
         }
         if selected.arrays > 0 && keys_only {
@@ -102,7 +105,19 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
             out.push(format!("{name}: selected only empty arrays or objects"));
         }
     }
-    out.push(format!("{} written", count(report.items, if keys_only { "key" } else { "item" })));
+    if report.ragged > 0 {
+        let first = format!("the first, which has {}", count(report.first_length, "value"));
+        out.push(match (report.ragged, report.first_ragged) {
+            (1, n) => format!("row {n} differs in length from {first}"),
+            (rows, n) => format!("{rows} rows differ in length from {first}; the earliest is row {n}"),
+        });
+    }
+    let noun = match options.mode {
+        ObjectMode::Keys => "key",
+        ObjectMode::Csv => "row",
+        _ => "item",
+    };
+    out.push(format!("{} written", count(report.items, noun)));
     out
 }
 
@@ -168,6 +183,7 @@ fn main() -> ExitCode {
             "-k" | "--kv" => modes.push(("-k", ObjectMode::KeyValue)),
             "--keys" => modes.push(("--keys", ObjectMode::Keys)),
             "--paths" => modes.push(("--paths", ObjectMode::Paths)),
+            "--csv" => modes.push(("--csv", ObjectMode::Csv)),
             "--array-paths" => modes.push(("--array-paths", ObjectMode::ArrayPaths)),
             "--scalars" => options.scalars = true,
             "-v" | "--verbose" => verbose = true,
@@ -189,6 +205,9 @@ fn main() -> ExitCode {
         [] => {}
         [("--keys", _)] if options.scalars => {
             return usage_error("--keys cannot be used with --scalars".into());
+        }
+        [("--csv", _)] if options.scalars => {
+            return usage_error("--csv cannot be used with --scalars".into());
         }
         [(_, mode)] => options.mode = mode,
         [(a, _), (b, _), ..] => return usage_error(format!("{a} cannot be used with {b}")),

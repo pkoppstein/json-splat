@@ -323,6 +323,65 @@ fn paths_lead_back() {
     }
 }
 
+/// Read CSV: a quoted field gives its text, and any other field is as it stands.
+fn read_csv(text: &str) -> Vec<Vec<(bool, String)>> {
+    let (mut rows, mut row, mut chars) = (Vec::new(), Vec::new(), text.chars().peekable());
+    while chars.peek().is_some() {
+        let (mut field, quoted) = (String::new(), chars.next_if_eq(&'"').is_some());
+        if quoted {
+            loop {
+                match chars.next().expect("an unclosed quotation mark") {
+                    '"' if chars.next_if_eq(&'"').is_none() => break,
+                    c => field.push(c),
+                }
+            }
+        }
+        while let Some(c) = chars.next_if(|c| !matches!(c, ',' | '\n')) {
+            assert!(!quoted, "text after a quoted field");
+            field.push(c);
+        }
+        row.push((quoted, field));
+        if chars.next().expect("no line break at the end") == '\n' {
+            rows.push(std::mem::take(&mut row));
+        }
+    }
+    rows
+}
+
+/// CSV, when read back, gives every string and number, and the JSON text of nested values.
+#[test]
+fn csv() {
+    let decoded = [
+        "", "  ", "a\u{e9}\n\"\\", ", ] } : [ {", "\u{e9}\u{2028}\u{85}\u{1F600}", "\u{FFFD}",
+    ];
+    let mut rng = Rng(9);
+    for _ in 0..DOCUMENTS {
+        let rows: Vec<Vec<Value>> =
+            (0..rng.below(4)).map(|_| (0..1 + rng.below(5)).map(|_| rng.value(0)).collect()).collect();
+        let expected: Vec<Vec<(bool, String)>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|v| match v {
+                        Scalar("null") => (false, String::new()),
+                        Scalar(s) if s.starts_with('"') => {
+                            let strings = SCALARS.iter().filter(|s| s.starts_with('"'));
+                            let n = strings.clone().position(|x| x == s).unwrap();
+                            (true, decoded[n].to_string())
+                        }
+                        Scalar(s) => (false, s.to_string()),
+                        nested => (true, compact(nested)),
+                    })
+                    .collect()
+            })
+            .collect();
+        let doc = spaced(&Array(rows.into_iter().map(Array).collect()), &mut rng);
+        let mut out = Vec::new();
+        splat(doc.as_bytes(), &mut out, ObjectMode::Csv).unwrap();
+        assert_eq!(read_csv(&String::from_utf8(out).unwrap()), expected, "{doc}");
+    }
+}
+
 /// Like a terminal at which ^D is typed after `text`: it can be read again after the end.
 struct Terminal<'a> {
     text: &'a [u8],

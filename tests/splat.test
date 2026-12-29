@@ -1117,6 +1117,44 @@ null
 ["--paths", "--array-paths"]
 null
 
+# ---- --csv ----
+
+# strings are always quoted, null is empty, and numbers are as in the source
+["--csv"]
+[["a", 1.50, null, ""], [true, -0E+1, false, "null"], [null, 2]]
+"a",1.50,,""
+true,-0E+1,false,"null"
+,2
+
+# A string is decoded. A nested value is its JSON text, as a string.
+["--csv", ".data", "-"]
+{"data": [["x,\"y\"", "\\ \/ \u00e9 \ud83e\udd16"], [{"a\u0000b": "{x\n\r\t\\y}", "🤖": 0}, [1, null, "z"]]]}
+"x,""y""","\ / é 🤖"
+"{""a\u0000b"":""{x\n\r\t\\y}"",""🤖"":0}","[1,null,""z""]"
+
+# an unpaired surrogate becomes U+FFFD, unless it is in a nested value
+["--csv"]
+[["\ud800", ["\ud800"]]]
+"�","[""\ud800""]"
+
+%%FAIL 1 a CSV row must be an array at byte 8
+["--csv"]
+[["a"], {"b": 1}]
+"a"
+
+%%FAIL 1 a CSV row must be an element of an array, but this is an object at byte 0
+["--csv"]
+{"a": [1]}
+
+%%FAIL 1 unexpected end of input at byte 12
+["--csv"]
+[["a"], [23
+"a"
+
+%%FAIL 2 --csv cannot be used with --scalars
+["--csv", "--scalars"]
+null
+
 # ---- command-line errors ----
 
 %%FAIL 2 needs a POINTER

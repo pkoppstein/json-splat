@@ -2,6 +2,14 @@
 
 What changed in each version of `splat`, newest first.
 
+## 0.4.5 (2026-12-28)
+
+* New option `--csv`: write an array of arrays as CSV, for loading into a table. See
+  [README.md](README.md#csv) for details, and [RATIONALE.md](RATIONALE.md), which is new, for
+  the reasons behind them.
+* With `--csv`, `--verbose` also says whether any rows differ in length from the first.
+* `--keys` is about 18% faster (as measured on Linux with a 190 MB file).
+
 ## 0.4.4 (2026-12-28)
 
 * New option `--verbose` (`-v`): describe on standard error how much was written, and what was

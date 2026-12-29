@@ -141,6 +141,19 @@ fn verbose_messages() {
         ["there are no JSON values in the input", "0 items written"]
     );
     assert_eq!(verbose(&[], "[1, 2, 3"), ["2 items written before the error"]);
+    assert_eq!(verbose(&["--csv"], "[[1, 2], [3, null]] 4"), ["top level: 1 scalar skipped", "2 rows written"]);
+    assert_eq!(
+        verbose(&["--csv"], "[[1, 2], [3], [4, 5]]"),
+        ["row 2 differs in length from the first, which has 2 values", "3 rows written"]
+    );
+    assert_eq!(
+        verbose(&["--csv"], "[[1], [2]] [[3], [4, 5], [6], []]"),
+        ["2 rows differ in length from the first, which has 1 value; the earliest is row 4", "6 rows written"]
+    );
+    assert_eq!(
+        verbose(&["--csv"], "[[], [null]]"),
+        ["row 2 differs in length from the first, which has 0 values", "2 rows written"]
+    );
     assert!(verbose(&["--nonsense"], "").is_empty());
 }
 

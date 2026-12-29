@@ -37,8 +37,12 @@ With `--scalars`, a scalar is written as itself instead of being skipped.
 With `--paths` or `--array-paths`, every line has the form
 [`<path><tab><value>`](#keeping-track-of-paths).
 
-Only one of `-k`, `--keys`, `--paths` and `--array-paths` can be used. `--scalars` can be
-used with any of them except `--keys`.
+With `--csv`, an array of arrays is written as [CSV](#csv), one row for each inner array.
+Strings are decoded, and then quoted in accordance with
+[RFC 4180](https://www.rfc-editor.org/info/rfc4180).
+
+Only one of `-k`, `--keys`, `--paths`, `--array-paths` and `--csv` can be used. `--scalars`
+can be used with any of them except `--keys` and `--csv`.
 
 Examples:
 
@@ -61,11 +65,16 @@ $ echo '["x"] 7 {"a": 1}' | splat --scalars
 "x"
 7
 {"a":1}
+
+$ echo '{"a": [["x", 7, null, "", {"a": 1}]]}' | splat --csv .a -
+"x",7,,"","{""a"":1}"
 ```
 
-* **Lossless.** Items are copied verbatim except that whitespace between tokens 
-  is removed so that each item fits on one line. Numbers of any size or precision, string
-  escapes such as `\u00e9`, and duplicate keys come through unchanged.
+* **Splatting is lossless.** Values are copied verbatim except that
+  whitespace between tokens is removed, so that each item fits on one
+  line; numbers of any size or precision, string escapes such as
+  `\u00e9`, and duplicate keys are copied unchanged.  The `--csv` option
+  then encodes those values.[^csv]
 * **Several values.** `splat` processes successive top-level values in order,
   whether the input is JSON Lines or concatenated JSON, but note that within a file, 
   two values should be separated with whitespace unless one is a string, object, or array.
@@ -98,6 +107,8 @@ OPTIONS:
                          nothing. Cannot be used with --scalars
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
+      --csv              write each element of an array, which must itself be an array,
+                         as a CSV row. Cannot be used with --scalars
       --scalars          write a scalar as itself instead of skipping it
   -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show help
@@ -234,6 +245,48 @@ $ splat --array-paths '.orders[].items' orders.json |
 ```
 
 A path does not say which file, or which of several documents in a file, it refers to.
+
+## CSV
+
+The `--csv` option is useful for importing large arrays into a spreadsheet or database table:
+
+```
+$ cat rows.json
+{"data": [[1, "a \"b\"", null, ""], [2, "x, y", [3, "z"], true]]}
+
+$ splat --csv .data rows.json
+1,"a ""b""",,""
+2,"x, y","[3,""z""]",true
+```
+
+Here is one way to ingest the rows into [DuckDB](https://duckdb.org/):
+
+```
+splat --csv .data rows.json |
+  duckdb -c "FROM read_csv('/dev/stdin', header=false, delim=',', new_line='\n',
+                           allow_quoted_nulls=false)"
+```
+
+If the first inner array consists of column names, use `header=true`. If the rows may differ
+in length, add `null_padding=true, parallel=false`; otherwise, DuckDB reports an error.
+
+| JSON | CSV |
+|---|---|
+| string | the text it stands for, always in quotation marks, with each `"` in it doubled |
+| number, `true` or `false` | as in the source |
+| `null` | an empty field |
+| nested array or object | its JSON text, written in the same way as a string |
+
+* When `--csv` is specified, each selected value must be a scalar or an
+  array of arrays.  Scalars are skipped; if anything else is encountered,
+  an error condition is raised and processing stops.
+* Rows are written as they come, even if they differ in length, which `--verbose` reports.
+* `[]` and `[null]` both produce an empty line.
+* An unpaired surrogate such as `"\ud800"` stands for no character, so in a string it becomes
+  U+FFFD (`�`). In a nested value, it is left as it is.
+* A string may contain line breaks, so a row can take up more than one line.
+
+[RATIONALE.md](RATIONALE.md) explains these choices, and what the options for DuckDB are for.
 
 ## Exploring a large document
 
@@ -396,3 +449,5 @@ See the LICENSE file.
 
 [^citylots]: San Francisco's city lots as GeoJSON, from
     [zemirco/sf-city-lots-json](https://github.com/zemirco/sf-city-lots-json).
+
+[^csv]: See the CSV section for details about possible lossiness.
