@@ -16,16 +16,16 @@ is always kept.
 1. **Reconstruction.** For an array, `[`, the output lines joined by `,`, and `]` together
    are the source, byte for byte, minus whitespace. The same is true of an object if the
    outer braces of each line are dropped and `{` and `}` are used; and with `-k`, if each
-   key line is joined to its value line by `:`. (For `--paths` and `--array-paths`, see 7; for `--csv`, see 8.)
+   key line is joined to its value line by `:`. (For `--paths` and `--array-paths`, see 7; for `--csv` and `--tsv`, see 8; for `--entries`, see 9.)
 2. **Count.** An array of *n* elements produces exactly *n* lines. An object of *n* members
    produces *n* lines, or 2*n* with `-k`. Repeated keys count as separate members.
    With `--keys`, an object produces the *n* key lines that `-k` would write, and nothing
    else; an array produces nothing.
 3. **Order.** Lines are in the order of the source. In particular, an object's keys are
    never sorted or merged.
-4. **Validity.** Except with `--paths`, `--array-paths` and `--csv`, each line is one
+4. **Validity.** Except with `--paths`, `--array-paths`, `--csv` and `--tsv`, each line is one
    complete JSON value. For an object, it is an object with a single member or, with `-k` or `--keys`, a key
-   or a value.
+   or a value, or, with `--entries`, an entry.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
 6. **Pointers.** A pointer is a JSON Pointer or a jq path. The output for a pointer is what
    `splat` would produce for each selected value by itself, in the order of the source, even
@@ -43,6 +43,16 @@ is always kept.
    `true` and `false` as in the source; and the JSON text, minus whitespace, of every nested
    array or object. An empty field without quotation marks is `null`. What is said above of
    lines applies to rows, since a string may contain line breaks.
+
+   With `--tsv`, the same is true, except as follows. Fields are separated by tabs. A field that is
+   `\N` stands for `null`. In any other field, `\t`, `\n`, `\r` and `\\` stand for a tab, a line feed, a
+   carriage return and a backslash respectively, and there is no other
+   special use of a backslash. Each row is one line, and it is
+   `[""]`, not `[null]`, that gives the same as `[]`.
+9. **Entries.** With `--entries`, there is one line for each member or element:
+   `{"key":`, the key as in the source or the index of the element, `,"value":`, the value minus
+   whitespace, and `}`. Indices start from 0 in each array.
+   A scalar that is itself selected produces no output as it has no key.
 
 `--verbose` adds messages to standard error, and makes no other difference.
 
@@ -63,7 +73,7 @@ input is cut short there, what is left of it is written.)
 * A UTF-8 byte order mark at the beginning of the input is skipped, as RFC 8259 allows.
 * Strings are not checked for valid UTF-8. Invalid bytes are copied unchanged, so a line
   is only as valid as its source in that respect. The same goes for unpaired surrogates
-  such as `"\ud800"`, except that with `--csv`, one that is in a string, but not in a nested
+  such as `"\ud800"`, except that with `--csv` or `--tsv`, one that is in a string, but not in a nested
   value, becomes U+FFFD. A path that contains invalid bytes cannot be used as a pointer.
 
 ## Resources
@@ -116,17 +126,17 @@ The tests themselves have been checked by *mutation testing*: a small bug is pla
 program, such as `<` changed to `<=`, and all but the stress tests are run. If none of them
 fails, the tests have a gap. This is repeated with many different bugs, one at a time.
 
-A first run found gaps, and tests were added to close them. Then, on 27 December 2026,
+A first run found gaps, and tests were added to close them. Then, on 30 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.5:
+and the source code of version 0.4.6:
 
 | Planted bugs | Number |
 |---|---:|
-| Caught because a test failed | 407 |
-| Caught because the tests did not finish in time | 28 |
+| Caught because a test failed | 422 |
+| Caught because the tests did not finish in time | 29 |
 | Not caught | 1 |
 | Rejected by the compiler | 9 |
-| **Total** | **445** |
+| **Total** | **461** |
 
 The one that was not caught does not change what `splat` does. It disables a check in
 `decode_string`, that `\u` is followed by four more characters, but the scanner has already

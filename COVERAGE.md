@@ -1,8 +1,8 @@
 # Functional coverage of `splat` testing
 
-The 207 command-line cases in [`tests/splat.test`](tests/splat.test) exercise
+The 222 command-line cases in [`tests/splat.test`](tests/splat.test) exercise
 all five output modes shown below with each of four ways to select values.
-Another 17 use `--paths`, `--array-paths` or `--csv`.
+Another 28 use `--paths`, `--array-paths`, `--entries`, `--csv` or `--tsv`.
 
 | What the cases exercise | Combinations covered |
 |---|---:|
@@ -17,24 +17,27 @@ and the other test suites, see [CORRECTNESS.md](CORRECTNESS.md).
 
 | Status | Expected outcome | Cases |
 |:---:|---|---:|
-| 0 | Success, including cases with no output | 131 |
-| 1 | Malformed JSON (43), a value that `--csv` does not allow (2) or a file error (1) | 46 |
-| 2 | Command-line error | 30 |
-| | **Total** | **207** |
+| 0 | Success, including cases with no output | 137 |
+| 1 | Malformed JSON (46), a value that `--csv` or `--tsv` does not allow (4) or a file error (1) | 51 |
+| 2 | Command-line error | 34 |
+| | **Total** | **222** |
 
-The 30 command-line errors cover overlapping pointers (8), incompatible
-options (8), invalid pointer syntax (6), invalid jq paths (4), missing pointer
+The 34 command-line errors cover overlapping pointers (8), incompatible
+options (12), invalid pointer syntax (6), invalid jq paths (4), missing pointer
 arguments (2), and unknown options (2).
 
-## Paths and CSV
+## Paths, entries, CSV and TSV
 
 Nine successful cases and two with malformed JSON use `--paths` or
 `--array-paths`. They cover arrays, objects and scalars, keys that need
 quotation marks, one pointer and several, and both notations for pointers.
 
-Three successful cases and three errors use `--csv`. They cover every type of
-value in a row, and each kind of error. More thorough tests are in
-`tests/invariants.rs` and `tests/duckdb.rs`.
+Three successful cases and two with malformed JSON use `--entries`. They cover arrays
+and objects, scalars, and a pointer that selects several values.
+
+`--csv` and `--tsv` each have three successful cases and three errors. They cover every
+type of value in a row, and each kind of error. More thorough tests are in
+`tests/invariants.rs` and, for `--csv`, `tests/duckdb.rs`.
 
 None of these cases are included in the tables below.
 
@@ -73,7 +76,8 @@ scalar and array produce no output.
 Each case counts once for each type it selects. Cases that select only empty
 containers or match nothing count as successes but contribute no entries to
 this matrix. The matrix counts therefore need not sum to 119,
-the number of successful cases without `--paths`, `--array-paths` or `--csv`.
+the number of successful cases without `--paths`, `--array-paths`, `--entries`,
+`--csv` or `--tsv`.
 
 ## Malformed JSON
 

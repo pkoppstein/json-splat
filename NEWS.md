@@ -2,13 +2,20 @@
 
 What changed in each version of `splat`, newest first.
 
+## 0.4.6 (2026-12-30)
+
+* New option `--entries`: write `{"key":key,"value":value}` for each member of an object or
+  element of an array, like jq's `to_entries`. See [README.md](README.md#entries).
+* New option `--tsv`: like `--csv`, but with tab-separated values, as read by PostgreSQL and
+  ClickHouse. See [README.md](README.md#tsv).
+* [COOKBOOK.md](COOKBOOK.md), which is new, shows how to use `splat` with other programs.
+
 ## 0.4.5 (2026-12-28)
 
 * New option `--csv`: write an array of arrays as CSV, for loading into a table. See
   [README.md](README.md#csv) for details, and [RATIONALE.md](RATIONALE.md), which is new, for
   the reasons behind them.
 * With `--csv`, `--verbose` also says whether any rows differ in length from the first.
-* `--keys` is about 18% faster (as measured on Linux with a 190 MB file).
 
 ## 0.4.4 (2026-12-28)
 

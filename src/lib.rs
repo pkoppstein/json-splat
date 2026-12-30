@@ -30,10 +30,17 @@ pub enum ObjectMode {
     Paths,
     /// The same as `Paths`, but the path is a JSON array such as `["a",0,"b c"]`.
     ArrayPaths,
+    /// One line per member or element: `{"key":"k","value":value}`, as given by jq's
+    /// `to_entries[]`. The key of an element is its index.
+    Entries,
     /// One CSV row for each element of an array, which must itself be an array.
     /// Strings are decoded and always quoted, `null` is an empty field, and a nested array or
     /// object is a quoted field that contains its JSON text. An object is an error.
     Csv,
+    /// The same, but the row consists of tab-separated values. In strings, once decoded, and in
+    /// the JSON text of nested values, a tab, line feed, carriage return or backslash is written
+    /// as `\t`, `\n`, `\r` or `\\`. `null` is `\N`.
+    Tsv,
 }
 
 /// Add `text` to `out` as a quoted CSV field.
@@ -46,6 +53,19 @@ fn quote(out: &mut Vec<u8>, text: &[u8]) {
         out.push(b);
     }
     out.push(b'"');
+}
+
+/// Add `text` to `out` as a TSV field.
+fn escape(out: &mut Vec<u8>, text: &[u8]) {
+    for &b in text {
+        match b {
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            _ => out.push(b),
+        }
+    }
 }
 
 impl ObjectMode {
@@ -80,9 +100,9 @@ pub struct Report {
     pub items: u64,
     /// For each pointer, in the order given, what it selected.
     pub selected: Vec<Selected>,
-    /// With [`ObjectMode::Csv`], how many values the first row has.
+    /// With [`ObjectMode::Csv`] or [`ObjectMode::Tsv`], how many values the first row has.
     pub first_length: u64,
-    /// With [`ObjectMode::Csv`], how many rows differ in length from the first.
+    /// In the same modes, how many rows differ in length from the first.
     pub ragged: u64,
     /// The number of the first such row, counting from 1, or 0 if there is none.
     pub first_ragged: u64,
@@ -959,10 +979,45 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
     }
 
-    /// Write the elements of the array that starts here as CSV rows. This is kept apart from
-    /// `here`, so as not to slow down the other modes.
+    /// Write the array or object that starts here as entries, `{"key":key,"value":value}`. This
+    /// is kept apart from `here`, so as not to slow down the other modes.
     #[inline(never)]
-    fn csv_rows(&mut self) -> Result<()> {
+    fn entries(&mut self, array: bool) -> Result<()> {
+        let close = if array { b']' } else { b'}' };
+        self.s.pos += 1;
+        if self.s.empty(close)? {
+            self.empty = true;
+            return Ok(());
+        }
+        for i in 0u64.. {
+            self.item.buf.clear();
+            self.item.buf.extend_from_slice(b"{\"key\":");
+            if array {
+                self.item.buf.extend_from_slice(i.to_string().as_bytes());
+            } else {
+                self.s.skip_ws()?;
+                self.s.expect(b'"')?;
+                self.s.string(&mut self.item)?;
+                self.s.skip_ws()?;
+                self.s.expect(b':')?;
+            }
+            self.item.buf.extend_from_slice(b",\"value\":");
+            self.s.value(&mut self.item)?;
+            self.item.buf.extend_from_slice(b"}\n");
+            let more = self.s.separator(close)?;
+            self.w.write_all(&self.item.buf)?;
+            self.report.items += 1;
+            if !more {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write the elements of the array that starts here as CSV or TSV rows. This is kept apart
+    /// from `here`, so as not to slow down the other modes.
+    #[inline(never)]
+    fn rows(&mut self, tsv: bool) -> Result<()> {
         self.s.expect(b'[')?;
         if self.s.empty(b']')? {
             self.empty = true;
@@ -970,7 +1025,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
         loop {
             self.item.buf.clear();
-            let length = self.csv_row()?;
+            let length = self.row(tsv)?;
             self.item.buf.push(b'\n');
             let more = self.s.separator(b']')?;
             self.w.write_all(&self.item.buf)?;
@@ -982,7 +1037,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
     }
 
-    /// Note the length of a CSV row that has just been written, but not yet counted.
+    /// Note the length of a row that has just been written, but not yet counted.
     fn note_length(&mut self, length: u64) {
         let r = &mut self.report;
         if r.items == 0 {
@@ -995,13 +1050,15 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
     }
 
-    /// Turn the array that starts here into a CSV row in `item`, without the line break, and
-    /// return how many values it has.
-    fn csv_row(&mut self) -> Result<u64> {
+    /// Turn the array that starts here into a CSV or TSV row in `item`, without the line break,
+    /// and return how many values it has.
+    fn row(&mut self, tsv: bool) -> Result<u64> {
         self.s.skip_ws()?;
         if self.s.peek()? != Some(b'[') {
-            return self.s.err("a CSV row must be an array");
+            let format = if tsv { "TSV" } else { "CSV" };
+            return self.s.err(format!("a {format} row must be an array"));
         }
+        let add = if tsv { escape } else { quote };
         self.s.pos += 1;
         if self.s.empty(b']')? {
             return Ok(0);
@@ -1015,24 +1072,32 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
                     self.s.pos += 1;
                     self.key.buf.clear();
                     self.s.string(&mut self.key)?;
-                    if self.key.buf.contains(&b'\\') {
-                        quote(&mut self.item.buf, &decode_string(&self.key.buf));
+                    let string = &self.key.buf;
+                    if string.contains(&b'\\') {
+                        add(&mut self.item.buf, &decode_string(string));
+                    } else if tsv {
+                        self.item.buf.extend_from_slice(&string[1..string.len() - 1]);
                     } else {
-                        self.item.buf.extend_from_slice(&self.key.buf); // it contains no quotes
+                        self.item.buf.extend_from_slice(string); // it contains no quotes
                     }
                 }
                 Some(b'[' | b'{') => {
                     self.key.buf.clear();
                     self.s.value(&mut self.key)?;
-                    quote(&mut self.item.buf, &self.key.buf);
+                    add(&mut self.item.buf, &self.key.buf);
                 }
-                Some(b'n') => self.s.value(&mut self.skip)?,
+                Some(b'n') => {
+                    self.s.value(&mut self.skip)?;
+                    if tsv {
+                        self.item.buf.extend_from_slice(b"\\N");
+                    }
+                }
                 _ => self.s.value(&mut self.item)?,
             }
             if !self.s.separator(b']')? {
                 return Ok(length);
             }
-            self.item.buf.push(b',');
+            self.item.buf.push(if tsv { b'\t' } else { b',' });
         }
     }
 
@@ -1121,10 +1186,13 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
         self.empty = false;
         match self.options.mode {
-            ObjectMode::Csv if first == Some(b'{') => {
-                return self.s.err("a CSV row must be an element of an array, but this is an object");
+            ObjectMode::Entries => self.entries(first == Some(b'['))?,
+            ObjectMode::Csv | ObjectMode::Tsv if first == Some(b'{') => {
+                let format = if self.options.mode == ObjectMode::Tsv { "TSV" } else { "CSV" };
+                return self.s.err(format!("a {format} row must be an element of an array, but this is an object"));
             }
-            ObjectMode::Csv => self.csv_rows()?,
+            ObjectMode::Csv => self.rows(false)?,
+            ObjectMode::Tsv => self.rows(true)?,
             _ => self.here()?,
         }
         self.report.selected[id].empty += u64::from(self.empty);

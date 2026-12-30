@@ -1155,6 +1155,90 @@ true,-0E+1,false,"null"
 ["--csv", "--scalars"]
 null
 
+# ---- --tsv ----
+
+# null is \N; strings are decoded, and numbers are as in the source
+["--tsv"]
+[["a", 1.50, null, ""], [true, -0E+1, false, "null"], [null, 2]]
+a	1.50	\N	
+true	-0E+1	false	null
+\N	2
+
+# In strings and nested values, tabs, line breaks and backslashes become \t, \n, \r and \\.
+["--tsv", ".data", "-"]
+{"data": [["\t\n\r\\ \"\/", "\u0009\u000a\u000D\u005c \u00e9 \ud83e\udd16", "\\N"], [{"a\tb": "x\\y"}, [1, null, "z"]]]}
+\t\n\r\\ "/	\t\n\r\\ é 🤖	\\N
+{"a\\tb":"x\\\\y"}	[1,null,"z"]
+
+# an unpaired surrogate becomes U+FFFD, unless it is in a nested value
+["--tsv"]
+[["\ud800", ["\ud800"]], [null]]
+�	["\\ud800"]
+\N
+
+%%FAIL 1 a TSV row must be an array at byte 8
+["--tsv"]
+[["a"], {"b": 1}]
+a
+
+%%FAIL 1 a TSV row must be an element of an array, but this is an object at byte 0
+["--tsv"]
+{"a": [1]}
+
+%%FAIL 1 unexpected end of input at byte 12
+["--tsv"]
+[["a"], [23
+a
+
+%%FAIL 2 --tsv cannot be used with --scalars
+["--tsv", "--scalars"]
+null
+
+%%FAIL 2 --csv cannot be used with --tsv
+["--tsv", "--csv"]
+null
+
+# ---- --entries ----
+
+["--entries"]
+{"a": 1.50, "b\u00e9 \"": [1, {"c": null}], "a": {}}
+{"key":"a","value":1.50}
+{"key":"b\u00e9 \"","value":[1,{"c":null}]}
+{"key":"a","value":{}}
+
+["--entries"]
+["x", [1, 2], {"a": 3}, null]
+{"key":0,"value":"x"}
+{"key":1,"value":[1,2]}
+{"key":2,"value":{"a":3}}
+{"key":3,"value":null}
+
+# the index starts from 0 in each array, and scalars are skipped
+["--entries", ".[].a", "-"]
+[{"a": ["x", "y"]}, {"a": 5}, {"a": []}, {"a": {"b": 1}}, {"a": ["z"]}]
+{"key":0,"value":"x"}
+{"key":1,"value":"y"}
+{"key":"b","value":1}
+{"key":0,"value":"z"}
+
+%%FAIL 1 unexpected end of input at byte 13
+["--entries"]
+{"a":1,"b":2
+{"key":"a","value":1}
+
+%%FAIL 1 expected ',' or ']', found ':' at byte 8
+["--entries"]
+[1, "a" : 2]
+{"key":0,"value":1}
+
+%%FAIL 2 --entries cannot be used with --scalars
+["--entries", "--scalars"]
+null
+
+%%FAIL 2 --entries cannot be used with --keys
+["--keys", "--entries"]
+null
+
 # ---- command-line errors ----
 
 %%FAIL 2 needs a POINTER

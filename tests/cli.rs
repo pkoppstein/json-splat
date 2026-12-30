@@ -107,6 +107,13 @@ fn verbose(args: &[&str], input: &str) -> Vec<String> {
     added.lines().map(|l| l.strip_prefix("splat: <stdin>: ").unwrap().to_string()).collect()
 }
 
+/// An empty row is an empty line, which `tests/splat.test` cannot express.
+#[test]
+fn empty_rows() {
+    assert_eq!(stdout(&run(&["--csv"], "[[], [null], [\"\"]]")), "\n\n\"\"\n");
+    assert_eq!(stdout(&run(&["--tsv"], "[[], [null], [\"\"]]")), "\n\\N\n\n");
+}
+
 #[test]
 fn verbose_messages() {
     let doc = "{\"a\": [1, 2], \"b\": 3, \"c\": [], \"d\": [4, {\"x\": 5}]}";
@@ -153,6 +160,15 @@ fn verbose_messages() {
     assert_eq!(
         verbose(&["--csv"], "[[], [null]]"),
         ["row 2 differs in length from the first, which has 0 values", "2 rows written"]
+    );
+    assert_eq!(
+        verbose(&["--tsv"], "[[1, 2], [3]] 4"),
+        ["top level: 1 scalar skipped", "row 2 differs in length from the first, which has 2 values", "2 rows written"]
+    );
+    assert_eq!(verbose(&["--entries"], "[1, 2] 3 {\"a\": 4}"), ["top level: 1 scalar skipped", "3 items written"]);
+    assert_eq!(
+        verbose(&["--entries"], "{} []"),
+        ["top level: selected only empty arrays or objects", "0 items written"]
     );
     assert!(verbose(&["--nonsense"], "").is_empty());
 }

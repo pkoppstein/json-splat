@@ -3,9 +3,9 @@
 This file explains why some things in `splat` are as they are. What they do is described in
 [README.md](README.md), and what is guaranteed in [CORRECTNESS.md](CORRECTNESS.md).
 
-## `--csv`
+## `--csv` and `--tsv`
 
-### Why is there such an option?
+### Why are there such options?
 
 Large JSON files often consist mainly of a table: an array of rows, each of them a small
 array. DuckDB, for one, can read such a file, but its `read_json()` puts each row into a single
@@ -17,18 +17,31 @@ The usual way to convert the rows is `jq -r '@csv'` or `jq -r '@tsv'`, but jq is
 the slowest part. It took 5.5 seconds to load 3 million rows of 4 values into DuckDB by way of
 `splat` and jq's `@tsv`, and 0.8 seconds with `splat --csv`.
 
+These options came one at a time: `--csv` first, for the sake of DuckDB, and `--tsv` later. What
+is said below of CSV applies to TSV as well, unless it is about quotation marks or `null`.
+
 ### Why does `splat` depart from copying values verbatim?
 
 Because in CSV, a string such as `"caf\u00e9"` has to become `café` to be of any use: a program
 that reads CSV knows nothing of JSON's escapes. Everything else is still copied: numbers keep
 all their digits, and nested values remain JSON.
 
-### Why CSV, and not tab-separated values?
+### Why both CSV and TSV?
 
 There is an accepted way for a CSV field to contain any character, including commas, line
-breaks and quotation marks: put it in quotation marks, and double those inside it.
-Tab-separated values have no such convention. jq's `@tsv`, for example, writes a tab as `\t`,
-which DuckDB does not turn back into a tab.
+breaks and quotation marks: put it in quotation marks, and double those inside it. Hence most
+programs that load tables can read CSV.
+
+For tab-separated values, there are two conventions. In one of them, a value simply cannot contain a
+tab or a line break. In the other, which `--tsv` and jq's `@tsv` follow, these are written as
+`\t` and `\n`, but some programs, including DuckDB, do not turn them back. For programs that
+do, TSV has some advantages:
+
+* `null` is `\N`, which cannot be confused with an empty string or any other.
+* Every row is a single line, whatever its strings contain. A CSV row may not be, so `sort` and
+  `awk`, for example, cannot be relied on to keep it together.
+* It can be faster to read. PostgreSQL loaded 1.5 million rows of 5 values in 0.70 seconds as
+  TSV, and in 0.86 seconds as CSV.
 
 ### Why not objects, which DuckDB reads well?
 
@@ -92,3 +105,19 @@ If the rows may differ in length, two more are needed:
   line break.
 
 See CORRECTNESS.md for [testing](CORRECTNESS.md#tests) with DuckDB.
+
+## `--entries`
+
+### Why is it needed, when by default each member is written as an object?
+
+By default, the member `"id-7": 5` becomes `{"id-7":5}`. That is concise, and convenient for jq, but
+programs that read JSON Lines into a table take `id-7` to be the name of a column. Given a
+million members with different keys, Polars 2.2 took 8.2 seconds and 3.7 GB of memory to create a
+table with 100 columns, and ignored the other keys without saying so. As entries, it read the same data
+correctly in 0.3 seconds.
+
+### Why are arrays treated in the same way?
+
+So that every line has the same form, whatever is splatted.
+In particular, every line is a JSON object, which some programs insist on, and has the index of the
+element, which is otherwise available only with `--paths` or `--array-paths`.

@@ -61,14 +61,18 @@ OPTIONS:
                          nothing. Cannot be used with --scalars
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
+      --entries          write {{\"key\":key,\"value\":value}} for each member or element; the key
+                         of an element is its index. Cannot be used with --scalars
       --csv              write each element of an array, which must itself be an array,
                          as a CSV row. Cannot be used with --scalars
+      --tsv              the same, as tab-separated values
       --scalars          write a scalar as itself instead of skipping it
   -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show this help
   -V, --version          show the version
 
-Only one of -k, --keys, --paths, --array-paths and --csv can be used.
+Only one of -k, --keys, --paths, --array-paths, --entries, --csv and --tsv can
+be used.
 "
     )
 }
@@ -85,7 +89,7 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
         out.push("there are no JSON values in the input".into());
     }
     let keys_only = options.mode == ObjectMode::Keys;
-    let csv = options.mode == ObjectMode::Csv;
+    let no_scalars = matches!(options.mode, ObjectMode::Entries | ObjectMode::Csv | ObjectMode::Tsv);
     for (pointer, selected) in pointers.iter().zip(&report.selected) {
         let name = match pointer.as_str() {
             "" | "." => "top level",
@@ -95,7 +99,7 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
             out.push(format!("{name}: selected nothing: {why}"));
         }
         if selected.scalars > 0 && !options.scalars {
-            let hint = if keys_only || csv { "" } else { " (use --scalars to write scalars)" };
+            let hint = if keys_only || no_scalars { "" } else { " (use --scalars to write scalars)" };
             out.push(format!("{name}: {} skipped{hint}", count(selected.scalars, "scalar")));
         }
         if selected.arrays > 0 && keys_only {
@@ -114,7 +118,7 @@ fn messages(report: &Report, options: Options, pointers: &[Pointer]) -> Vec<Stri
     }
     let noun = match options.mode {
         ObjectMode::Keys => "key",
-        ObjectMode::Csv => "row",
+        ObjectMode::Csv | ObjectMode::Tsv => "row",
         _ => "item",
     };
     out.push(format!("{} written", count(report.items, noun)));
@@ -183,7 +187,9 @@ fn main() -> ExitCode {
             "-k" | "--kv" => modes.push(("-k", ObjectMode::KeyValue)),
             "--keys" => modes.push(("--keys", ObjectMode::Keys)),
             "--paths" => modes.push(("--paths", ObjectMode::Paths)),
+            "--entries" => modes.push(("--entries", ObjectMode::Entries)),
             "--csv" => modes.push(("--csv", ObjectMode::Csv)),
+            "--tsv" => modes.push(("--tsv", ObjectMode::Tsv)),
             "--array-paths" => modes.push(("--array-paths", ObjectMode::ArrayPaths)),
             "--scalars" => options.scalars = true,
             "-v" | "--verbose" => verbose = true,
@@ -203,11 +209,8 @@ fn main() -> ExitCode {
     modes.dedup();
     match modes[..] {
         [] => {}
-        [("--keys", _)] if options.scalars => {
-            return usage_error("--keys cannot be used with --scalars".into());
-        }
-        [("--csv", _)] if options.scalars => {
-            return usage_error("--csv cannot be used with --scalars".into());
+        [(name @ ("--keys" | "--entries" | "--csv" | "--tsv"), _)] if options.scalars => {
+            return usage_error(format!("{name} cannot be used with --scalars"));
         }
         [(_, mode)] => options.mode = mode,
         [(a, _), (b, _), ..] => return usage_error(format!("{a} cannot be used with {b}")),

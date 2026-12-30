@@ -323,6 +323,24 @@ fn paths_lead_back() {
     }
 }
 
+/// The entries are the lines that `-k` writes, two by two, or the elements with their indices.
+#[test]
+fn entries() {
+    let mut rng = Rng(10);
+    for _ in 0..DOCUMENTS {
+        let v = rng.value(0);
+        let doc = spaced(&v, &mut rng);
+        let parts = lines(&doc, ObjectMode::KeyValue);
+        let pairs: Vec<(String, String)> = match &v {
+            Array(_) => parts.into_iter().enumerate().map(|(i, value)| (i.to_string(), value)).collect(),
+            _ => parts.chunks(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect(),
+        };
+        let expected: Vec<String> =
+            pairs.iter().map(|(key, value)| format!("{{\"key\":{key},\"value\":{value}}}")).collect();
+        assert_eq!(lines(&doc, ObjectMode::Entries), expected, "{doc}");
+    }
+}
+
 /// Read CSV: a quoted field gives its text, and any other field is as it stands.
 fn read_csv(text: &str) -> Vec<Vec<(bool, String)>> {
     let (mut rows, mut row, mut chars) = (Vec::new(), Vec::new(), text.chars().peekable());
@@ -348,9 +366,31 @@ fn read_csv(text: &str) -> Vec<Vec<(bool, String)>> {
     rows
 }
 
-/// CSV, when read back, gives every string and number, and the JSON text of nested values.
+/// Read TSV: `None` is null, and any other field is its text.
+fn read_tsv(text: &str) -> Vec<Vec<Option<String>>> {
+    let field = |field: &str| {
+        let (mut out, mut chars) = (String::new(), field.chars());
+        while let Some(c) = chars.next() {
+            out.push(match c {
+                '\\' => match chars.next().expect("a backslash at the end of a field") {
+                    't' => '\t',
+                    'n' => '\n',
+                    'r' => '\r',
+                    '\\' => '\\',
+                    other => panic!("\\{other} in {field:?}"),
+                },
+                c => c,
+            });
+        }
+        out
+    };
+    let rows = text.strip_suffix('\n').map_or(Vec::new(), |t| t.split('\n').collect());
+    rows.iter().map(|row| row.split('\t').map(|f| (f != "\\N").then(|| field(f))).collect()).collect()
+}
+
+/// CSV and TSV, when read back, give every string and number, and the JSON text of nested values.
 #[test]
-fn csv() {
+fn csv_and_tsv() {
     let decoded = [
         "", "  ", "a\u{e9}\n\"\\", ", ] } : [ {", "\u{e9}\u{2028}\u{85}\u{1F600}", "\u{FFFD}",
     ];
@@ -379,6 +419,14 @@ fn csv() {
         let mut out = Vec::new();
         splat(doc.as_bytes(), &mut out, ObjectMode::Csv).unwrap();
         assert_eq!(read_csv(&String::from_utf8(out).unwrap()), expected, "{doc}");
+
+        let expected: Vec<Vec<Option<String>>> = expected
+            .into_iter()
+            .map(|row| row.into_iter().map(|(quoted, f)| (quoted || !f.is_empty()).then_some(f)).collect())
+            .collect();
+        let mut out = Vec::new();
+        splat(doc.as_bytes(), &mut out, ObjectMode::Tsv).unwrap();
+        assert_eq!(read_tsv(&String::from_utf8(out).unwrap()), expected, "{doc}");
     }
 }
 

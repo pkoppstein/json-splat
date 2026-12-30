@@ -39,10 +39,13 @@ With `--paths` or `--array-paths`, every line has the form
 
 With `--csv`, an array of arrays is written as [CSV](#csv), one row for each inner array.
 Strings are decoded, and then quoted in accordance with
-[RFC 4180](https://www.rfc-editor.org/info/rfc4180).
+[RFC 4180](https://www.rfc-editor.org/info/rfc4180). `--tsv` does the same with
+[tab-separated values](#tsv).
 
-Only one of `-k`, `--keys`, `--paths`, `--array-paths` and `--csv` can be used. `--scalars`
-can be used with any of them except `--keys` and `--csv`.
+With `--entries`, every line has the form [`{"key":<key>,"value":<value>}`](#entries).
+
+Only one of `-k`, `--keys`, `--paths`, `--array-paths`, `--entries`, `--csv` and `--tsv` can be
+used. `--scalars` cannot be used with `--keys`, `--entries`, `--csv` or `--tsv`.
 
 Examples:
 
@@ -73,10 +76,10 @@ $ echo '{"a": [["x", 7, null, "", {"a": 1}]]}' | splat --csv .a -
 * **Splatting is lossless.** Values are copied verbatim except that
   whitespace between tokens is removed, so that each item fits on one
   line; numbers of any size or precision, string escapes such as
-  `\u00e9`, and duplicate keys are copied unchanged.  The `--csv` option
-  then encodes those values.[^csv]
+  `\u00e9`, and duplicate keys are copied unchanged.  The `--csv` and `--tsv` options
+  then encode those values.[^csv]
 * **Several values.** `splat` processes successive top-level values in order,
-  whether the input is JSON Lines or concatenated JSON, but note that within a file, 
+  whether the input is JSON Lines or concatenated JSON, but note that within a file,
   two values should be separated with whitespace unless one is a string, object, or array.
   For example, `1[2]`, `{}[]` and `"a""b"` are valid. `12` is one number,
   `1 2` is two, and `01`, `1-2` and `truefalse` are errors.
@@ -107,8 +110,11 @@ OPTIONS:
                          nothing. Cannot be used with --scalars
       --paths            write the path to each item, a tab, and its value
       --array-paths      the same, with the path as an array of keys and indices
+      --entries          write {"key":key,"value":value} for each member or element; the key
+                         of an element is its index. Cannot be used with --scalars
       --csv              write each element of an array, which must itself be an array,
                          as a CSV row. Cannot be used with --scalars
+      --tsv              the same, as tab-separated values
       --scalars          write a scalar as itself instead of skipping it
   -v, --verbose          describe on standard error what was written and what was not
   -h, --help             show help
@@ -246,6 +252,28 @@ $ splat --array-paths '.orders[].items' orders.json |
 
 A path does not say which file, or which of several documents in a file, it refers to.
 
+## Entries
+
+With `--entries`, every line is a JSON object with the same two keys:
+
+```
+$ echo '["x", [1, 2]] {"id-7": {"n": 1}, "id-8": {"n": 2}}' | splat --entries
+{"key":0,"value":"x"}
+{"key":1,"value":[1,2]}
+{"key":"id-7","value":{"n":1}}
+{"key":"id-8","value":{"n":2}}
+```
+
+This two-key format is the same as the one that jq's `to_entries` gives, and is
+mainly useful for programs that read
+[JSON Lines](https://jsonlines.org/) into a table, such as DuckDB and Polars.
+
+* The key of an element is its index, starting from 0 in each array. It is a number, whereas
+  the keys of JSON objects are strings.
+* An entry does not say which of several selected values it comes from. For that, see
+  [`--paths`](#keeping-track-of-paths).
+* Scalars are skipped, since they have no keys.
+
 ## CSV
 
 The `--csv` option is useful for importing large arrays into a spreadsheet or database table:
@@ -288,6 +316,37 @@ in length, add `null_padding=true, parallel=false`; otherwise, DuckDB reports an
 
 [RATIONALE.md](RATIONALE.md) explains these choices, and what the options for DuckDB are for.
 
+## TSV
+
+`--tsv` is like `--csv`, but separates the values by tabs, and has its own rules for strings and
+`null`:
+
+```
+$ splat --tsv .data rows.json
+1	a "b"	\N	
+2	x, y	[3,"z"]	true
+```
+
+| JSON | TSV |
+|---|---|
+| string | the text it stands for, except that a tab, line feed, carriage return or backslash in it is written as `\t`, `\n`, `\r` or `\\` |
+| number, `true` or `false` | as in the source |
+| `null` | `\N` |
+| nested array or object | its JSON text, written in the same way as a string |
+
+* These are the rules of PostgreSQL's `COPY` command and of ClickHouse's `TabSeparated` format,
+  so both can read the output without any options.
+* Every row takes up exactly one line, so programs such as `cut`, `sort` and `awk` can be used.
+* A program that does not turn `\t` back into a tab, and so on, will read some strings
+  incorrectly. DuckDB is one of them, which is why `--csv` will
+  usually be the safer choice for DuckDB.
+* `[]` and `[""]` both produce an empty line.
+
+## Using `splat` with other programs
+
+[COOKBOOK.md](COOKBOOK.md) has recipes for jq, DuckDB, Polars, pandas, PostgreSQL, ClickHouse
+and various command-line tools.
+
 ## Exploring a large document
 
 `--keys` gives an idea of what is in a document, however large its values are, since they are
@@ -318,7 +377,7 @@ This assumes that `schema.jq` is in the current directory.
 ## Verbose messages
 
 Sometimes it is unclear whether `splat` wrote nothing because there
-was nothing to write, or because of something like a mistyped pointer. 
+was nothing to write, or because of something like a mistyped pointer.
 The `--verbose` option, which can be abbreviated to `-v`, can help the diagnosis.
 
 ```
@@ -450,4 +509,4 @@ See the LICENSE file.
 [^citylots]: San Francisco's city lots as GeoJSON, from
     [zemirco/sf-city-lots-json](https://github.com/zemirco/sf-city-lots-json).
 
-[^csv]: See the CSV section for details about possible lossiness.
+[^csv]: See the CSV and TSV sections for details about possible lossiness.
