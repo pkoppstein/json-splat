@@ -40,7 +40,8 @@ With `--paths` or `--array-paths`, every line has the form
 With `--csv`, an array of arrays is written as [CSV](#csv), one row for each inner array.
 Strings are decoded, and then quoted in accordance with
 [RFC 4180](https://www.rfc-editor.org/info/rfc4180). `--tsv` does the same with
-[tab-separated values](#tsv).
+[tab-separated values](#tsv). Both options require every element of the array to be an array:
+see [Rows](#rows).
 
 With `--entries`, every line has the form [`{"key":<key>,"value":<value>}`](#entries).
 
@@ -307,7 +308,7 @@ in length, add `null_padding=true, parallel=false`; otherwise, DuckDB reports an
 
 * When `--csv` is specified, each selected value must be a scalar or an
   array of arrays.  Scalars are skipped; if anything else is encountered,
-  an error condition is raised and processing stops.
+  an error condition is raised and processing stops. See [Rows](#rows) for examples.
 * Rows are written as they come, even if they differ in length, which `--verbose` reports.
 * `[]` and `[null]` both produce an empty line.
 * An unpaired surrogate such as `"\ud800"` stands for no character, so in a string it becomes
@@ -341,6 +342,34 @@ $ splat --tsv .data rows.json
   incorrectly. DuckDB is one of them, which is why `--csv` will
   usually be the safer choice for DuckDB.
 * `[]` and `[""]` both produce an empty line.
+
+### Rows
+
+`--csv` and `--tsv` write each item as a row, so each item must be an array. Adding one of these
+options to a command that works without it can therefore cause an error:
+
+```
+$ splat <<< '[1,2]'
+1
+2
+
+$ splat --tsv <<< '[1,2]'
+splat: <stdin>: --tsv expects an array of arrays, but found a number at byte 1
+
+$ splat --tsv <<< '[[1,2],[3,4]]'
+1	2
+3	4
+```
+
+If the rows are inside the items, jq can extract them and write them as TSV:
+
+```
+$ splat <<< '[{"row":[1,2]},{"row":[3,4]}]' | jq -r '.row | @tsv'
+1	2
+3	4
+```
+
+(Note, however, that jq's `@tsv` writes `null` as an empty field rather than as `\N`.)
 
 ## Using `splat` with other programs
 

@@ -1037,6 +1037,26 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         }
     }
 
+    /// Report that what starts here is not what `--csv` or `--tsv` can write.
+    #[cold]
+    #[inline(never)]
+    fn not_rows<T>(&mut self, tsv: bool) -> Result<T> {
+        let found = match self.s.peek()? {
+            Some(b'{') => "an object",
+            Some(b'"') => "a string",
+            Some(b'-' | b'0'..=b'9') => "a number",
+            Some(b't') => "true",
+            Some(b'f') => "false",
+            Some(b'n') => "null",
+            _ => {
+                self.s.value(&mut self.skip)?; // reports a syntax error
+                unreachable!("no JSON value begins like this");
+            }
+        };
+        let option = if tsv { "--tsv" } else { "--csv" };
+        self.s.err(format!("{option} expects an array of arrays, but found {found}"))
+    }
+
     /// Note the length of a row that has just been written, but not yet counted.
     fn note_length(&mut self, length: u64) {
         let r = &mut self.report;
@@ -1055,8 +1075,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
     fn row(&mut self, tsv: bool) -> Result<u64> {
         self.s.skip_ws()?;
         if self.s.peek()? != Some(b'[') {
-            let format = if tsv { "TSV" } else { "CSV" };
-            return self.s.err(format!("a {format} row must be an array"));
+            return self.not_rows(tsv);
         }
         let add = if tsv { escape } else { quote };
         self.s.pos += 1;
@@ -1188,8 +1207,7 @@ impl<R: Read, W: Write> Splatter<'_, R, W> {
         match self.options.mode {
             ObjectMode::Entries => self.entries(first == Some(b'['))?,
             ObjectMode::Csv | ObjectMode::Tsv if first == Some(b'{') => {
-                let format = if self.options.mode == ObjectMode::Tsv { "TSV" } else { "CSV" };
-                return self.s.err(format!("a {format} row must be an element of an array, but this is an object"));
+                return self.not_rows(self.options.mode == ObjectMode::Tsv);
             }
             ObjectMode::Csv => self.rows(false)?,
             ObjectMode::Tsv => self.rows(true)?,

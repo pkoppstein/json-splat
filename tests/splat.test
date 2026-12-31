@@ -1137,12 +1137,12 @@ true,-0E+1,false,"null"
 [["\ud800", ["\ud800"]]]
 "�","[""\ud800""]"
 
-%%FAIL 1 a CSV row must be an array at byte 8
+%%FAIL 1 --csv expects an array of arrays, but found an object at byte 8
 ["--csv"]
 [["a"], {"b": 1}]
 "a"
 
-%%FAIL 1 a CSV row must be an element of an array, but this is an object at byte 0
+%%FAIL 1 --csv expects an array of arrays, but found an object at byte 0
 ["--csv"]
 {"a": [1]}
 
@@ -1176,12 +1176,12 @@ true	-0E+1	false	null
 �	["\\ud800"]
 \N
 
-%%FAIL 1 a TSV row must be an array at byte 8
+%%FAIL 1 --tsv expects an array of arrays, but found an object at byte 8
 ["--tsv"]
 [["a"], {"b": 1}]
 a
 
-%%FAIL 1 a TSV row must be an element of an array, but this is an object at byte 0
+%%FAIL 1 --tsv expects an array of arrays, but found an object at byte 0
 ["--tsv"]
 {"a": [1]}
 
