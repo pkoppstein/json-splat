@@ -361,15 +361,22 @@ $ splat --tsv <<< '[[1,2],[3,4]]'
 3	4
 ```
 
-If the rows are inside the items, jq can extract them and write them as TSV:
+If the rows are inside the items, jq can be used to extract and "box" each one, that is,
+to put it in an array of its own. `splat` can then write the rows, with `\N` for `null` values:
 
 ```
-$ splat <<< '[{"row":[1,2]},{"row":[3,4]}]' | jq -r '.row | @tsv'
-1	2
+$ splat <<< '[{"row":[1,null]},{"row":[3,4]}]' | jq -c '[.row]' | splat --tsv
+1	\N
 3	4
 ```
 
-(Note, however, that jq's `@tsv` writes `null` as an empty field rather than as `\N`.)
+Similarly, if each line in a file is an array that is to be written as
+a row in accordance with the same `\N` convention, the same boxing
+technique can be used:
+
+```
+jq -c '[.]' rows.jsonl | splat --tsv
+```
 
 ## Using `splat` with other programs
 
