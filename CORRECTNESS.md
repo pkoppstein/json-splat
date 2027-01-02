@@ -29,20 +29,24 @@ is always kept.
 5. **Layout.** Whitespace between tokens in the source has no effect on the output.
 6. **Pointers.** A pointer is a JSON Pointer or a jq path. The output for a pointer is what
    `splat` would produce for each selected value by itself, in the order of the source, even
-   if several pointers are given. (With `--paths` and `--array-paths`, though, every path
-   begins at the top of the document.)
+   if several pointers are given.  If more than one
+   pointer is specified, then, ignoring equivalent specifications, they must be
+   [nonoverlapping](#overlapping-pointers).
 7. **Paths.** With `--paths` or `--array-paths`, there is one line for each element, member
-   or, with `--scalars`, scalar. It consists of a path, a tab, and the element, the member's
-   value, or the scalar, minus whitespace. The keys in the path are spelled as in the source.
-   No line contains any other tab. With `--array-paths`, the path is a JSON array. With
-   `--paths`, it is a jq path that `splat` accepts as a pointer, and it selects the value on
-   the same line. If a key is repeated in an object, its path selects all of its values.
-8. **CSV.** With `--csv`, there is one row, ended by a line feed, for each element of a selected
-   array, and one field for each value in that element, except that `[]` gives an empty line, as
-   `[null]` does. Reading the rows as CSV gives back the text of every string; every number,
-   `true` and `false` as in the source; and the JSON text, minus whitespace, of every nested
-   array or object. An empty field without quotation marks is `null`. What is said above of
-   lines applies to rows, since a string may contain line breaks.
+   or, with `--scalars`, scalar. The line consists of a path (beginning at the top of the document)
+   followed by a tab and the corresponding value minus whitespace. The keys in the path are spelled as in the source.
+   No line contains any other tab. With `--array-paths`, the path is a
+   JSON array; with `--paths`, it is a jq path that `splat` would
+   accept as a pointer, and that would select
+   the value on the same line. If a key is repeated in an object, its path selects all of its values.
+8. **CSV.** With `--csv`, there is one row, ended by a line feed
+   character (LF), for each element of a selected array, and one field
+   for each value in that element, except that both `[]` and `[null]`
+   yield an empty line. Reading the rows as CSV gives back the text of
+   every string; every number, `true` and `false` as in the source;
+   and the JSON text, minus whitespace, of every nested array or
+   object. An empty field without quotation marks is `null`. What is
+   said above of lines applies to rows, since a string may contain line breaks.
 
    With `--tsv`, the same is true, except as follows. Fields are separated by tabs. A field that is
    `\N` stands for `null`. In any other field, `\t`, `\n`, `\r` and `\\` stand for a tab, a line feed, a
@@ -75,6 +79,59 @@ input is cut short there, what is left of it is written.)
   is only as valid as its source in that respect. The same goes for unpaired surrogates
   such as `"\ud800"`, except that with `--csv` or `--tsv`, one that is in a string, but not in a nested
   value, becomes U+FFFD. A path that contains invalid bytes cannot be used as a pointer.
+
+## Overlapping pointers
+
+To formalize the notion of overlapping pointers, let us consider a pointer, p, and a JSON
+document, J. Let S(p, J) be the set of paths, written as by `--array-paths`, of all the values that
+p selects in J.
+
+* Two pointers, p and q, are *equivalent* if S(p, J) and S(q, J) are the same for every J. For
+  example, `.a`, `."a"` and `/a` are equivalent, whereas `.[]` and `/-` are not: if J is
+  `{"-":1}`, the first selects nothing, and the second selects the `1`.
+* Two pointers, p and q, *overlap* if there is a J for which some path in one of S(p, J) and S(q, J)
+  is the same as, or the beginning of, some path in the other. In other words, one pointer can
+  select a value that is the same as, or inside, a value that the other selects.
+
+Before reading any input, `splat` winnows the specified collection of pointers, keeping only one of
+any that are equivalent. If any two of the remaining pointers overlap, it reports an error and
+exits with status 2.
+
+The two notations do not correspond one to one, because what a step of a JSON Pointer selects can
+depend on whether it is applied to an object or to an array:
+
+| Step | In an object, the value of the key | In an array |
+|---|---|---|
+| `/0` | `0` | the first element |
+| `/-` | `-` | every element |
+| `/a` | `a` | nothing |
+| `."0"` | `0` | nothing |
+| `[0]` | nothing | the first element |
+| `[]` | nothing | every element |
+
+For this reason, `splat` does not translate one notation into the other. For each step, it records
+the key and the elements that the step can select. Two steps are *compatible* if they have a key
+or an element in common, and two pointers are taken to overlap if their first steps are compatible,
+and their second steps, and so on until the shorter pointer ends. This is correct because:
+
+* **No overlap is missed.** If a value selected by one pointer is inside, or the same as, a value
+  selected by the other, then the way to it from the top of the document begins with steps that
+  both pointers allow, so these steps are compatible.
+* **No pointers are rejected without reason.** If the steps are compatible, a document that shows
+  the overlap can be built from them: at each level, an object with the key they have in common,
+  or an array with the element. For `/-/0` and `."-"[0]`, for example, `{"-":[1]}` is such a
+  document, as both select the `1`.
+
+Since the input plays no part in this, two pointers may be rejected even though they would not
+select the same value in the input at hand. If the top level is known to be an array, for example,
+`.[][0]` can be used instead of `/-/0`. It does not overlap with `."-"[0]`.
+
+On 1 January 2027, this was checked by comparing `splat` with an independent program that applies
+the definition directly, by trying every path through a document. All 844 pointers that have at
+most three steps, each of them one of `/0`, `/1`, `/-`, `/a`, `/01` and `/` or one of `[0]`,
+`[1]`, `[]`, `."0"`, `."-"`, `.a`, `."01"` and `.""`, were compared with each other, in both
+orders. There were no differences in the 712,336 pairs. (This program is not currently included in
+the tests below.)
 
 ## Resources
 
@@ -128,7 +185,7 @@ fails, the tests have a gap. This is repeated with many different bugs, one at a
 
 A first run found gaps, and tests were added to close them. Then, on 30 December 2026,
 [cargo-mutants](https://mutants.rs/) 27.1.0 was run again, with the tests as they are now
-and the source code of version 0.4.6:
+and the source code of version 0.4.6, except for a later change to one error message:
 
 | Planted bugs | Number |
 |---|---:|

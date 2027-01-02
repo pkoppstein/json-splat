@@ -155,8 +155,10 @@ Pointers can be written in either of two notations, which may both be used:
 * We suggest using `.` to specify splatting the whole document, e.g.: `splat . a.json b.json`
 * With `-p`, every argument is a FILE.
 * `-p` may be repeated; the selected values are
-  splatted in the order they occur in the input. Pointers that overlap (one could select
-  a value inside, or the same as, the other's) are rejected.
+  splatted in the order they occur in the input. Equivalent pointers,
+  such as `.a` and `/a`, are treated as one. Otherwise, pointers that overlap (one could select
+  a value inside, or the same as, the other's) are rejected, whatever the input.
+  [CORRECTNESS.md](CORRECTNESS.md#overlapping-pointers) has the details.
 * `.[]` and `/-` iterate over arrays only: each element is selected in turn, and then
   splatted by itself. In this, `splat` differs from jq, whose `.[]` also iterates over the
   values of an object; here, `[]` applied to an object selects nothing.
@@ -314,6 +316,8 @@ in length, add `null_padding=true, parallel=false`; otherwise, DuckDB reports an
 * An unpaired surrogate such as `"\ud800"` stands for no character, so in a string it becomes
   U+FFFD (`�`). In a nested value, it is left as it is.
 * A string may contain line breaks, so a row can take up more than one line.
+* On all platforms, each row ends with a line feed (LF), rather than with the CRLF specified by
+  RFC 4180.
 
 [RATIONALE.md](RATIONALE.md) explains these choices, and what the options for DuckDB are for.
 
@@ -381,7 +385,8 @@ jq -c '[.]' rows.jsonl | splat --tsv
 ## Using `splat` with other programs
 
 [COOKBOOK.md](COOKBOOK.md) has recipes for jq, DuckDB, Polars, pandas, PostgreSQL, ClickHouse
-and various command-line tools.
+and various command-line tools, and advice on
+[using Claude.ai](COOKBOOK.md#using-claudeai).
 
 ## Exploring a large document
 

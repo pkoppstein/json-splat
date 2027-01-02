@@ -16,9 +16,39 @@ by a particular program.  Here we present some recipes for using
 The recipes may also be useful in connection with other tools, such as
 [Tad](https://www.tadviewer.com/), a viewer for tabular data.
 
+The first recipe, however, is for creating recipes of your own with the help of
+[Claude](https://claude.ai/).
+
+## Using Claude.ai
+
+To use [Claude](https://claude.ai/) to answer a question related to
+`splat` or about ingesting JSON in general, it will do best if you tell it:
+
+1. **Where to read about `splat`.** Give it these addresses, or attach the files:
+   * https://raw.githubusercontent.com/pkoppstein/json-splat/main/README.md
+   * https://raw.githubusercontent.com/pkoppstein/json-splat/main/COOKBOOK.md
+
+2. **What your JSON looks like.** There is no need to upload a large file: the keys and an item or
+   two are usually enough. Replace anything confidential first.  Feel
+   free to use `splat` to give an idea of what the JSON contains, e.g.
+
+   ```
+   splat --keys quakes.json
+   splat .features quakes.json | head -n 2
+   ```
+
+3. **What you want, and which programs you have.**
+
+4. **Mention anything unusual** -- such as missing values or NUL
+   characters in strings.
+
+Claude does make mistakes but responds well to reports of problems, so
+we suggest using its response on a small file so the results can be
+checked, and reporting any issues back to Claude.
+
 ## Sample files
 
-The recipes use these files:
+The following recipes use these files:
 ```
 $ cat people.json
 {"people": [{"id": 1, "name": "Ann", "tags": ["x", "y"]}, {"id": 2, "name": "Bo \"B\"", "tags": []}]}
@@ -159,6 +189,19 @@ To ingest an array of arrays, where the table `rows` has the right columns:
 splat --tsv .data table.json | psql -c '\copy rows from stdin'
 ```
 
+To ingest selected fields from an array of objects:
+
+```
+psql -c 'create table people (id int, name text)'
+splat .people people.json |
+  jq -c '[[.id, .name]]' |
+  splat --tsv |
+  psql -c '\copy people from stdin'
+```
+
+The double brackets are needed because `splat --tsv` expects an array of rows: see
+[README.md](README.md#rows).
+
 To ingest anything else, one item per row, into a table with a single `jsonb` column:
 
 ```
@@ -170,8 +213,14 @@ splat .people people.json |
 The two control characters, which cannot occur in JSON unless they are escaped, prevent
 PostgreSQL from giving a special meaning to the quotation marks, commas and backslashes in the JSON.
 
-A PostgreSQL string cannot contain the character `\u0000`, so neither of these works if the
-data does.
+A PostgreSQL string cannot contain the `NUL` character (U+0000,
+written `\u0000` in JSON).  If the data does contain `NUL`, the
+`jsonb` recipe above will stop with an error, but the recipes with
+`--tsv` may lose data without warning. To be safe, remove the NULs:
+
+```
+splat --tsv .data table.json | tr -d '\000' | psql -c '\copy rows from stdin'
+```
 
 ## ClickHouse
 
